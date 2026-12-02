@@ -1,0 +1,194 @@
+package provider
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	"github.com/hashicorp/terraform-plugin-framework/types"
+)
+
+func ackPlan() AWSOrganizationInstallAckResourceModel {
+	return AWSOrganizationInstallAckResourceModel{
+		OrganizationID:        types.StringValue("o1"),
+		InstallStackID:        types.StringValue("arn:stack"),
+		InstallParametersHash: types.StringValue("h1"),
+		TimeoutMinutes:        types.Int64Value(60),
+		MemberCount:           types.Int64Unknown(),
+		ScannedAccountCount:   types.Int64Unknown(),
+		TemplateUpdates:       types.ListUnknown(templateUpdateType),
+	}
+}
+
+func ackState() AWSOrganizationInstallAckResourceModel {
+	m := ackPlan()
+	m.MemberCount = types.Int64Value(1)
+	m.ScannedAccountCount = types.Int64Value(1)
+	m.TemplateUpdates = types.ListValueMust(templateUpdateType, nil)
+	return m
+}
+
+const doneRecord = `{"_id":"o1","install_done_at":"2026-11-16T10:00:00Z","install_stack_status":"CREATE_COMPLETE"}`
+const pendingJSON = `"pending_change":{"ou_ids":["ou-a"]}`
+
+func TestInstallAckWaitsForInstallDone(t *testing.T) {
+	f, c := newOrgFake(t, map[string][]fakeResponse{
+		"POST verify": {trpcOK(`{"_id":"o1","install_stack_status":"CREATE_IN_PROGRESS"}`), trpcOK(doneRecord)},
+		"GET get":     {trpcOK(`{"_id":"o1","member_count":12,"scanned_account_count":9}`)},
+	})
+	r := NewAWSOrganizationInstallAckResource()
+	s := configured(t, r, c)
+	state, diags := doCreate(t, r, s, ackPlan())
+	requireNoDiags(t, diags)
+	var got AWSOrganizationInstallAckResourceModel
+	getState(t, state, &got)
+	if got.MemberCount.ValueInt64() != 12 || got.ScannedAccountCount.ValueInt64() != 9 {
+		t.Errorf("counts = %s, %s", got.MemberCount, got.ScannedAccountCount)
+	}
+	if got := strings.Join(f.procedures(), ","); got != "POST verify,POST verify,GET get" {
+		t.Errorf("calls = %s", got)
+	}
+}
+
+func TestInstallAckStackFailureErrors(t *testing.T) {
+	for _, status := range []string{"ROLLBACK_COMPLETE", "UPDATE_ROLLBACK_COMPLETE", "CREATE_FAILED"} {
+		_, c := newOrgFake(t, map[string][]fakeResponse{
+			"POST verify": {trpcOK(`{"_id":"o1","install_stack_status":"` + status + `"}`)},
+		})
+		r := NewAWSOrganizationInstallAckResource()
+		s := configured(t, r, c)
+		_, diags := doCreate(t, r, s, ackPlan())
+		requireError(t, diags, status, "o1")
+	}
+}
+
+func TestInstallAckInstallTimeoutShowsStatus(t *testing.T) {
+	_, c := newOrgFake(t, map[string][]fakeResponse{
+		"POST verify": {trpcOK(`{"_id":"o1","install_stack_status":"CREATE_IN_PROGRESS"}`)},
+	})
+	r := NewAWSOrganizationInstallAckResource()
+	s := configured(t, r, c)
+	plan := ackPlan()
+	plan.TimeoutMinutes = types.Int64Value(3)
+	_, diags := doCreate(t, r, s, plan)
+	requireError(t, diags, "o1", "CREATE_IN_PROGRESS", "timed out")
+}
+
+func TestInstallAckSyncsWhilePendingChange(t *testing.T) {
+	f, c := newOrgFake(t, map[string][]fakeResponse{
+		"POST verify": {trpcOK(doneRecord)},
+		"GET get": {
+			trpcOK(`{"_id":"o1",` + pendingJSON + `}`),
+			trpcOK(`{"_id":"o1",` + pendingJSON + `}`),
+			trpcOK(`{"_id":"o1","member_count":3}`),
+		},
+		"POST sync": {trpcOK(`{"started":false}`), trpcOK(`{"started":true}`)},
+	})
+	r := NewAWSOrganizationInstallAckResource()
+	s := configured(t, r, c)
+	_, diags := doCreate(t, r, s, ackPlan())
+	requireNoDiags(t, diags)
+	if got := strings.Join(f.procedures(), ","); got != "POST verify,GET get,POST sync,GET get,POST sync,GET get" {
+		t.Errorf("calls = %s", got)
+	}
+	if body := f.bodyOf("sync", 0); body["id"] != "o1" {
+		t.Errorf("sync body = %v", body)
+	}
+}
+
+func TestInstallAckPendingAtTimeoutIsWarning(t *testing.T) {
+	_, c := newOrgFake(t, map[string][]fakeResponse{
+		"POST verify": {trpcOK(doneRecord)},
+		"GET get":     {trpcOK(`{"_id":"o1","member_count":3,` + pendingJSON + `}`)},
+		"POST sync":   {trpcOK(`{"started":true}`)},
+	})
+	r := NewAWSOrganizationInstallAckResource()
+	s := configured(t, r, c)
+	plan := ackPlan()
+	plan.TimeoutMinutes = types.Int64Value(5)
+	state, diags := doCreate(t, r, s, plan)
+	if diags.HasError() || len(diags.Warnings()) != 1 {
+		t.Fatalf("diagnostics: %s", diagsText(diags))
+	}
+	if !strings.Contains(diagsText(diags), "next hourly sync") {
+		t.Errorf("warning text: %s", diagsText(diags))
+	}
+	var got AWSOrganizationInstallAckResourceModel
+	getState(t, state, &got)
+	if got.MemberCount.ValueInt64() != 3 {
+		t.Errorf("state not saved: %s", got.MemberCount)
+	}
+}
+
+func TestInstallAckTemplateUpdatesReadRetryToken(t *testing.T) {
+	_, c := newOrgFake(t, map[string][]fakeResponse{
+		"POST verify": {trpcOK(doneRecord)},
+		"GET get": {trpcOK(`{"_id":"o1","template_updates":[` +
+			`{"stack":"install","command":"aws cloudformation update-stack --parameters ParameterKey=RetryToken,\"ParameterValue\":\"rev-abc123\""},` +
+			`{"stack":"access","command":"no token"}]}`)},
+	})
+	r := NewAWSOrganizationInstallAckResource()
+	s := configured(t, r, c)
+	state, diags := doCreate(t, r, s, ackPlan())
+	requireNoDiags(t, diags)
+	var got AWSOrganizationInstallAckResourceModel
+	getState(t, state, &got)
+	var updates []struct {
+		Stack      string `tfsdk:"stack"`
+		RetryToken string `tfsdk:"retry_token"`
+	}
+	requireNoDiags(t, got.TemplateUpdates.ElementsAs(context.Background(), &updates, false))
+	if len(updates) != 2 || updates[0].Stack != "install" || updates[0].RetryToken != "rev-abc123" || updates[1].RetryToken != "" {
+		t.Errorf("updates = %+v", updates)
+	}
+}
+
+func TestInstallAckUpdateRunsTheSameWait(t *testing.T) {
+	f, c := newOrgFake(t, map[string][]fakeResponse{
+		"POST verify": {trpcOK(doneRecord)},
+		"GET get":     {trpcOK(`{"_id":"o1","member_count":7}`)},
+	})
+	r := NewAWSOrganizationInstallAckResource()
+	s := configured(t, r, c)
+	plan := ackPlan()
+	plan.InstallParametersHash = types.StringValue("h2")
+	state, diags := doUpdate(t, r, s, ackState(), plan)
+	requireNoDiags(t, diags)
+	if got := strings.Join(f.procedures(), ","); got != "POST verify,GET get" {
+		t.Errorf("calls = %s", got)
+	}
+	var got AWSOrganizationInstallAckResourceModel
+	getState(t, state, &got)
+	if got.InstallParametersHash.ValueString() != "h2" || got.MemberCount.ValueInt64() != 7 {
+		t.Errorf("state = %+v", got)
+	}
+}
+
+func TestInstallAckReadRefreshesTemplateUpdates(t *testing.T) {
+	_, c := newOrgFake(t, map[string][]fakeResponse{
+		"GET get": {trpcOK(`{"_id":"o1","member_count":5,"scanned_account_count":4,"template_updates":[{"stack":"access","command":"x rev-ff01 y"}]}`)},
+	})
+	r := NewAWSOrganizationInstallAckResource()
+	s := configured(t, r, c)
+	state, diags := doRead(t, r, s, ackState())
+	requireNoDiags(t, diags)
+	var got AWSOrganizationInstallAckResourceModel
+	getState(t, state, &got)
+	if got.MemberCount.ValueInt64() != 5 || len(got.TemplateUpdates.Elements()) != 1 {
+		t.Errorf("state = %+v", got)
+	}
+	if !strings.Contains(got.TemplateUpdates.Elements()[0].String(), "rev-ff01") {
+		t.Errorf("update = %s", got.TemplateUpdates.Elements()[0])
+	}
+}
+
+func TestInstallAckReadGoneRemovesState(t *testing.T) {
+	_, c := newOrgFake(t, map[string][]fakeResponse{"GET get": {trpcFail(404, "not found")}})
+	r := NewAWSOrganizationInstallAckResource()
+	s := configured(t, r, c)
+	state, diags := doRead(t, r, s, ackState())
+	requireNoDiags(t, diags)
+	if !state.Raw.IsNull() {
+		t.Error("state not removed")
+	}
+}

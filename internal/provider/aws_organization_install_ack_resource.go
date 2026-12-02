@@ -1,0 +1,235 @@
+package provider
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"regexp"
+	"strings"
+	"terraform-provider-streamsec/internal/client"
+	"time"
+
+	"github.com/hashicorp/terraform-plugin-framework/attr"
+	"github.com/hashicorp/terraform-plugin-framework/diag"
+	"github.com/hashicorp/terraform-plugin-framework/resource"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/int64default"
+	"github.com/hashicorp/terraform-plugin-framework/types"
+)
+
+var _ resource.Resource = &AWSOrganizationInstallAckResource{}
+
+func NewAWSOrganizationInstallAckResource() resource.Resource {
+	return &AWSOrganizationInstallAckResource{}
+}
+
+type AWSOrganizationInstallAckResource struct {
+	client *client.Client
+}
+
+type AWSOrganizationInstallAckResourceModel struct {
+	OrganizationID        types.String `tfsdk:"organization_id"`
+	InstallStackID        types.String `tfsdk:"install_stack_id"`
+	InstallParametersHash types.String `tfsdk:"install_parameters_hash"`
+	TimeoutMinutes        types.Int64  `tfsdk:"timeout_minutes"`
+	MemberCount           types.Int64  `tfsdk:"member_count"`
+	ScannedAccountCount   types.Int64  `tfsdk:"scanned_account_count"`
+	TemplateUpdates       types.List   `tfsdk:"template_updates"`
+}
+
+var templateUpdateType = types.ObjectType{AttrTypes: map[string]attr.Type{
+	"stack":       types.StringType,
+	"retry_token": types.StringType,
+}}
+
+var retryTokenPattern = regexp.MustCompile(`rev-[0-9a-f]+`)
+
+func (r *AWSOrganizationInstallAckResource) Metadata(ctx context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
+	resp.TypeName = req.ProviderTypeName + "_aws_organization_install_ack"
+}
+
+func (r *AWSOrganizationInstallAckResource) Schema(ctx context.Context, req resource.SchemaRequest, resp *resource.SchemaResponse) {
+	resp.Schema = schema.Schema{
+		MarkdownDescription: "Waits until Stream sees the install stack of the AWS organization as done, makes Stream apply any pending change, and shows the counts and the template updates. Runs again when `install_stack_id` or `install_parameters_hash` changes. Delete does nothing.",
+		Attributes: map[string]schema.Attribute{
+			"organization_id": schema.StringAttribute{
+				Description: "The ID of the `streamsec_aws_organization` resource.",
+				Required:    true,
+			},
+			"install_stack_id": schema.StringAttribute{
+				Description: "The ID of the install CloudFormation stack.",
+				Required:    true,
+			},
+			"install_parameters_hash": schema.StringAttribute{
+				Description: "A hash of the install stack parameters. A stack update keeps its ID, so a new hash runs the wait again.",
+				Required:    true,
+			},
+			"timeout_minutes": schema.Int64Attribute{
+				Description: "Minutes to wait for the install and for a pending change.",
+				Optional:    true,
+				Computed:    true,
+				Default:     int64default.StaticInt64(60),
+			},
+			"member_count": schema.Int64Attribute{
+				Description: "The number of member accounts in the AWS organization.",
+				Computed:    true,
+			},
+			"scanned_account_count": schema.Int64Attribute{
+				Description: "The number of accounts Stream scans.",
+				Computed:    true,
+			},
+			"template_updates": schema.ListNestedAttribute{
+				Description: "Template updates available. Set `retry_token` of the module to the value to take one.",
+				Computed:    true,
+				NestedObject: schema.NestedAttributeObject{
+					Attributes: map[string]schema.Attribute{
+						"stack":       schema.StringAttribute{Computed: true, Description: "The stack with an update."},
+						"retry_token": schema.StringAttribute{Computed: true, Description: "The `rev-<revision>` value to set."},
+					},
+				},
+			},
+		},
+	}
+}
+
+func (r *AWSOrganizationInstallAckResource) Configure(ctx context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
+	if req.ProviderData == nil {
+		return
+	}
+	c, ok := req.ProviderData.(*client.Client)
+	if !ok {
+		resp.Diagnostics.AddError(
+			"Unexpected Resource Configure Type",
+			fmt.Sprintf("Expected *client.Client, got: %T. Please report this issue to the provider developers.", req.ProviderData),
+		)
+		return
+	}
+	r.client = c
+}
+
+// setCounts copies the counts and template updates of a record into the model.
+func (m *AWSOrganizationInstallAckResourceModel) setCounts(rec orgRecord, diags *diag.Diagnostics) {
+	m.MemberCount = types.Int64Value(rec.MemberCount)
+	m.ScannedAccountCount = types.Int64Value(rec.ScannedAccountCount)
+	elems := make([]attr.Value, 0, len(rec.TemplateUpdates))
+	for _, u := range rec.TemplateUpdates {
+		obj, d := types.ObjectValue(templateUpdateType.AttrTypes, map[string]attr.Value{
+			"stack":       types.StringValue(u.Stack),
+			"retry_token": types.StringValue(retryTokenPattern.FindString(u.Command)),
+		})
+		diags.Append(d...)
+		elems = append(elems, obj)
+	}
+	list, d := types.ListValue(templateUpdateType, elems)
+	diags.Append(d...)
+	m.TemplateUpdates = list
+}
+
+// wait runs the install wait and then the pending-change wait on one timeout budget.
+func (r *AWSOrganizationInstallAckResource) wait(ctx context.Context, data *AWSOrganizationInstallAckResourceModel, diags *diag.Diagnostics) {
+	api := orgAPI{r.client}
+	id := data.OrganizationID.ValueString()
+	timeout := time.Duration(data.TimeoutMinutes.ValueInt64()) * orgTimeoutUnit
+	deadline := time.Now().Add(timeout)
+
+	var last orgRecord
+	err := waitFor(ctx, timeout, orgPollInterval, func() (bool, error) {
+		rec, err := api.verify(ctx, id)
+		if err != nil {
+			return false, err
+		}
+		last = rec
+		status := rec.InstallStackStatus
+		if strings.HasSuffix(status, "_FAILED") || strings.Contains(status, "ROLLBACK") {
+			return false, fmt.Errorf("the install stack is in status %s: read its events in CloudFormation", status)
+		}
+		return rec.InstallDoneAt != "" && (status == "CREATE_COMPLETE" || status == "UPDATE_COMPLETE"), nil
+	})
+	if err != nil {
+		diags.AddError("The install of the AWS organization is not done",
+			fmt.Sprintf("organization %s: %s (install stack status %q)", id, err, last.InstallStackStatus))
+		return
+	}
+
+	started := false
+	hard := false
+	var got orgRecord
+	err = waitFor(ctx, time.Until(deadline), orgPollInterval, func() (bool, error) {
+		rec, err := api.get(ctx, id)
+		if err != nil {
+			hard = true
+			return false, err
+		}
+		got = rec
+		if rec.PendingChange == nil {
+			return true, nil
+		}
+		if !started {
+			if started, err = api.sync(ctx, id); err != nil {
+				hard = true
+				return false, err
+			}
+		}
+		return false, nil
+	})
+	if err != nil && (hard || ctx.Err() != nil) {
+		diags.AddError("Error applying the pending change", fmt.Sprintf("organization %s: %s", id, err))
+		return
+	}
+	if err != nil {
+		diags.AddWarning("A change is still pending",
+			fmt.Sprintf("organization %s still has a pending change after %s. Stream applies it at the next hourly sync.", id, timeout))
+	}
+	data.setCounts(got, diags)
+}
+
+func (r *AWSOrganizationInstallAckResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
+	var data AWSOrganizationInstallAckResourceModel
+	resp.Diagnostics.Append(req.Plan.Get(ctx, &data)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	r.wait(ctx, &data, &resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
+}
+
+func (r *AWSOrganizationInstallAckResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
+	var data AWSOrganizationInstallAckResourceModel
+	resp.Diagnostics.Append(req.Plan.Get(ctx, &data)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	r.wait(ctx, &data, &resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
+}
+
+func (r *AWSOrganizationInstallAckResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
+	var data AWSOrganizationInstallAckResourceModel
+	resp.Diagnostics.Append(req.State.Get(ctx, &data)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	rec, err := orgAPI{r.client}.get(ctx, data.OrganizationID.ValueString())
+	if err != nil {
+		if isStatus(err, http.StatusNotFound) {
+			resp.State.RemoveResource(ctx)
+			return
+		}
+		resp.Diagnostics.AddError("Error reading the AWS organization", err.Error())
+		return
+	}
+	data.setCounts(rec, &resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
+}
+
+func (r *AWSOrganizationInstallAckResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
+}
