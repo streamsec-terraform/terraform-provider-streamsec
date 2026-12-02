@@ -30,6 +30,27 @@ func TestParseStackLinkReadsAllValues(t *testing.T) {
 	}
 }
 
+func TestParseStackLinkErrorsNeverEchoTheLink(t *testing.T) {
+	const secret = "SECRET-TOKEN-VALUE"
+	for name, link := range map[string]string{
+		"bad url":        "https://console.aws.amazon.com/%zz#/stacks/quickcreate?param_CollectionToken=" + secret,
+		"bad escape":     "https://console.aws.amazon.com/home#/stacks/quickcreate?param_CollectionToken=" + secret + "%zz",
+		"semicolon":      "https://console.aws.amazon.com/home#/stacks/quickcreate?param_CollectionToken=" + secret + ";x=1",
+		"missing param":  "https://console.aws.amazon.com/home#/stacks/quickcreate?param_CollectionToken=" + secret,
+		"no quickcreate": "https://console.aws.amazon.com/home#/stacks?param_CollectionToken=" + secret,
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := parseStackLink(link)
+			if err == nil {
+				t.Fatal("want an error")
+			}
+			if strings.Contains(err.Error(), secret) {
+				t.Errorf("error echoes the token: %s", err)
+			}
+		})
+	}
+}
+
 func orgModel() AWSOrganizationResourceModel {
 	return AWSOrganizationResourceModel{
 		DisplayName:          types.StringValue("Acme"),

@@ -2,6 +2,7 @@ package provider
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"strings"
@@ -170,7 +171,8 @@ type stackValues struct {
 func parseStackLink(link string) (stackValues, error) {
 	u, err := url.Parse(link)
 	if err != nil {
-		return stackValues{}, fmt.Errorf("the stack link is not a URL: %w", err)
+		// url.Error and the query errors can echo the link, which holds the collection token.
+		return stackValues{}, errors.New("the stack link is not a valid URL")
 	}
 	_, query, ok := strings.Cut(u.EscapedFragment(), "quickcreate?")
 	if !ok {
@@ -178,7 +180,7 @@ func parseStackLink(link string) (stackValues, error) {
 	}
 	params, err := url.ParseQuery(query)
 	if err != nil {
-		return stackValues{}, fmt.Errorf("the stack link parameters are invalid: %w", err)
+		return stackValues{}, errors.New("the stack link parameters are not valid")
 	}
 	var missing []string
 	get := func(key string) string {
