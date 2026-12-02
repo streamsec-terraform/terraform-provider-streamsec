@@ -67,6 +67,7 @@ type orgAccount struct {
 type orgAccountsPage struct {
 	Results []orgAccount `json:"results"`
 	Total   int          `json:"total"`
+	Current int          `json:"current"`
 }
 
 type orgAPI struct{ c *client.Client }

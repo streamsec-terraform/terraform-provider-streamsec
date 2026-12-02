@@ -1,0 +1,380 @@
+package provider
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	"github.com/hashicorp/terraform-plugin-framework/attr"
+	"github.com/hashicorp/terraform-plugin-framework/resource"
+	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
+	"github.com/hashicorp/terraform-plugin-framework/types"
+)
+
+func strList(values ...string) types.List {
+	elems := make([]attr.Value, len(values))
+	for i, v := range values {
+		elems[i] = types.StringValue(v)
+	}
+	return types.ListValueMust(types.StringType, elems)
+}
+
+func listStrings(t *testing.T, l types.List) []string {
+	t.Helper()
+	if l.IsNull() || l.IsUnknown() {
+		t.Fatalf("list is %s", l)
+	}
+	var out []string
+	for _, e := range l.Elements() {
+		out = append(out, e.(types.String).ValueString())
+	}
+	return out
+}
+
+func connectPlan() AWSOrganizationConnectResourceModel {
+	return AWSOrganizationConnectResourceModel{
+		OrganizationID:                 types.StringValue("o1"),
+		OrganizationalUnitIDs:          strList("ou-a"),
+		RealtimeRegions:                strList("eu-west-1", "us-east-1"),
+		AutoOnboard:                    types.BoolValue(true),
+		IncludedAccountIDs:             strList(),
+		ExcludedAccountIDs:             strList(),
+		TimeoutMinutes:                 types.Int64Value(30),
+		RootID:                         types.StringUnknown(),
+		EffectiveOrganizationalUnitIDs: types.ListUnknown(types.StringType),
+		EffectiveRealtimeRegions:       types.ListUnknown(types.StringType),
+		CollectorSkipAccountIDs:        types.ListUnknown(types.StringType),
+	}
+}
+
+func connectState() AWSOrganizationConnectResourceModel {
+	m := connectPlan()
+	m.RootID = types.StringValue("r-1")
+	m.EffectiveOrganizationalUnitIDs = strList("ou-a")
+	m.EffectiveRealtimeRegions = strList("eu-west-1", "us-east-1")
+	m.CollectorSkipAccountIDs = strList()
+	return m
+}
+
+const savedRecord = `{"_id":"o1","status":"CONNECTED","root_id":"r-1","access":{"ou_ids":["ou-a"]},"realtime_regions":["eu-west-1","us-east-1"],"collector_skip_account_ids":["999"]}`
+
+func connectedSeq() map[string][]fakeResponse {
+	return map[string][]fakeResponse{
+		"POST verify":              {trpcOK(`{"_id":"o1","status":"PENDING_DEPLOY"}`), trpcOK(`{"_id":"o1","status":"CONNECTED"}`)},
+		"GET get":                  {trpcOK(`{"_id":"o1","status":"CONNECTED","root_id":"r-1"}`)},
+		"POST saveFolders":         {trpcOK(savedRecord)},
+		"POST saveRealtimeRegions": {trpcOK(savedRecord)},
+		"POST saveSelection":       {trpcOK(savedRecord)},
+	}
+}
+
+func TestConnectWaitsForConnectedThenSaves(t *testing.T) {
+	f, c := newOrgFake(t, connectedSeq())
+	r := NewAWSOrganizationConnectResource()
+	s := configured(t, r, c)
+
+	state, diags := doCreate(t, r, s, connectPlan())
+	requireNoDiags(t, diags)
+
+	want := "POST verify,POST verify,GET get,POST saveFolders,POST saveRealtimeRegions,POST saveSelection"
+	if got := strings.Join(f.procedures(), ","); got != want {
+		t.Errorf("calls = %s, want %s", got, want)
+	}
+	if got := jsonOf(t, f.bodyOf("saveFolders", 0)); got != `{"id":"o1","ou_ids":["ou-a"]}` {
+		t.Errorf("saveFolders = %s", got)
+	}
+	if got := jsonOf(t, f.bodyOf("saveRealtimeRegions", 0)); got != `{"id":"o1","regions":["eu-west-1","us-east-1"]}` {
+		t.Errorf("saveRealtimeRegions = %s", got)
+	}
+	if got := jsonOf(t, f.bodyOf("saveSelection", 0)); got != `{"auto_onboard":true,"id":"o1","select_all":true,"ticked_account_ids":[],"unticked_account_ids":[]}` {
+		t.Errorf("saveSelection = %s", got)
+	}
+	var got AWSOrganizationConnectResourceModel
+	getState(t, state, &got)
+	if got.RootID.ValueString() != "r-1" || strings.Join(listStrings(t, got.EffectiveOrganizationalUnitIDs), ",") != "ou-a" ||
+		strings.Join(listStrings(t, got.CollectorSkipAccountIDs), ",") != "999" ||
+		strings.Join(listStrings(t, got.EffectiveRealtimeRegions), ",") != "eu-west-1,us-east-1" {
+		t.Errorf("state = %+v", got)
+	}
+}
+
+func TestConnectNullRegionsSkipsSaveRealtimeRegions(t *testing.T) {
+	seq := connectedSeq()
+	delete(seq, "POST saveRealtimeRegions")
+	f, c := newOrgFake(t, seq)
+	r := NewAWSOrganizationConnectResource()
+	s := configured(t, r, c)
+	plan := connectPlan()
+	plan.RealtimeRegions = types.ListNull(types.StringType)
+
+	_, diags := doCreate(t, r, s, plan)
+	requireNoDiags(t, diags)
+
+	for _, p := range f.procedures() {
+		if strings.Contains(p, "saveRealtimeRegions") {
+			t.Errorf("unexpected call %s", p)
+		}
+	}
+}
+
+func TestConnectEmptyRegionsTurnsRealtimeOff(t *testing.T) {
+	f, c := newOrgFake(t, connectedSeq())
+	r := NewAWSOrganizationConnectResource()
+	s := configured(t, r, c)
+	plan := connectPlan()
+	plan.RealtimeRegions = strList()
+
+	_, diags := doCreate(t, r, s, plan)
+	requireNoDiags(t, diags)
+
+	if got := jsonOf(t, f.bodyOf("saveRealtimeRegions", 0)); got != `{"id":"o1","regions":[]}` {
+		t.Errorf("saveRealtimeRegions = %s", got)
+	}
+}
+
+func TestConnectRoleFailureIsRetried(t *testing.T) {
+	seq := connectedSeq()
+	seq["POST verify"] = []fakeResponse{
+		trpcOK(`{"status":"PENDING_DEPLOY","access_checks":[{"code":"ROLE","state":"failed"}]}`),
+		trpcOK(`{"status":"CONNECTED"}`),
+	}
+	_, c := newOrgFake(t, seq)
+	r := NewAWSOrganizationConnectResource()
+	s := configured(t, r, c)
+	_, diags := doCreate(t, r, s, connectPlan())
+	requireNoDiags(t, diags)
+
+	seq = connectedSeq()
+	seq["POST verify"] = []fakeResponse{trpcOK(`{"status":"PENDING_DEPLOY","access_checks":[{"code":"ROLE","state":"failed"}]}`)}
+	_, c = newOrgFake(t, seq)
+	r = NewAWSOrganizationConnectResource()
+	s = configured(t, r, c)
+	plan := connectPlan()
+	plan.TimeoutMinutes = types.Int64Value(1000)
+	_, diags = doCreate(t, r, s, plan)
+	requireError(t, diags, "ROLE")
+}
+
+func TestConnectFailedCheckStopsAtOnce(t *testing.T) {
+	seq := connectedSeq()
+	seq["POST verify"] = []fakeResponse{trpcOK(`{"status":"PENDING_DEPLOY","access_checks":[{"code":"STACKSETS","state":"failed"}]}`)}
+	f, c := newOrgFake(t, seq)
+	r := NewAWSOrganizationConnectResource()
+	s := configured(t, r, c)
+
+	_, diags := doCreate(t, r, s, connectPlan())
+
+	requireError(t, diags, "STACKSETS", "trusted access")
+	if got := strings.Join(f.procedures(), ","); got != "POST verify" {
+		t.Errorf("calls = %s", got)
+	}
+}
+
+func TestConnectTimeoutShowsLastChecks(t *testing.T) {
+	seq := connectedSeq()
+	seq["POST verify"] = []fakeResponse{trpcOK(`{"status":"PENDING_DEPLOY","access_checks":[{"code":"STACK","state":"running"}]}`)}
+	_, c := newOrgFake(t, seq)
+	r := NewAWSOrganizationConnectResource()
+	s := configured(t, r, c)
+	plan := connectPlan()
+	plan.TimeoutMinutes = types.Int64Value(3)
+
+	_, diags := doCreate(t, r, s, plan)
+
+	requireError(t, diags, "o1", "STACK=running")
+}
+
+func accountsSeq(seq map[string][]fakeResponse, current int) {
+	seq["GET accounts"] = []fakeResponse{trpcOK(`{"results":[{"aws_account_id":"111"},{"aws_account_id":"222"}],"total":2,"current":` + itoa(current) + `}`)}
+}
+
+func TestConnectExclusionsTickTheRest(t *testing.T) {
+	seq := connectedSeq()
+	accountsSeq(seq, 2)
+	f, c := newOrgFake(t, seq)
+	r := NewAWSOrganizationConnectResource()
+	s := configured(t, r, c)
+	plan := connectPlan()
+	plan.ExcludedAccountIDs = strList("222")
+
+	_, diags := doCreate(t, r, s, plan)
+	requireNoDiags(t, diags)
+
+	if got := jsonOf(t, f.bodyOf("saveSelection", 0)); got != `{"auto_onboard":true,"id":"o1","select_all":false,"ticked_account_ids":["111"],"unticked_account_ids":["222"]}` {
+		t.Errorf("saveSelection = %s", got)
+	}
+}
+
+func TestConnectInclusionsUntickTheRest(t *testing.T) {
+	seq := connectedSeq()
+	accountsSeq(seq, 2)
+	f, c := newOrgFake(t, seq)
+	r := NewAWSOrganizationConnectResource()
+	s := configured(t, r, c)
+	plan := connectPlan()
+	plan.IncludedAccountIDs = strList("111")
+
+	_, diags := doCreate(t, r, s, plan)
+	requireNoDiags(t, diags)
+
+	if got := jsonOf(t, f.bodyOf("saveSelection", 0)); got != `{"auto_onboard":true,"id":"o1","select_all":false,"ticked_account_ids":["111"],"unticked_account_ids":["222"]}` {
+		t.Errorf("saveSelection = %s", got)
+	}
+}
+
+func TestConnectBothListsRefused(t *testing.T) {
+	f, c := newOrgFake(t, nil)
+	r := NewAWSOrganizationConnectResource()
+	s := configured(t, r, c)
+	plan := connectPlan()
+	plan.IncludedAccountIDs = strList("111")
+	plan.ExcludedAccountIDs = strList("222")
+	cfg := tfsdk.Config{Schema: s, Raw: planOf(t, s, plan).Raw}
+	resp := &resource.ValidateConfigResponse{}
+	r.(resource.ResourceWithValidateConfig).ValidateConfig(context.Background(), resource.ValidateConfigRequest{Config: cfg}, resp)
+	requireError(t, resp.Diagnostics, "included_account_ids", "excluded_account_ids")
+	if len(f.procedures()) != 0 {
+		t.Errorf("API calls made: %v", f.procedures())
+	}
+
+	ok := connectPlan()
+	resp = &resource.ValidateConfigResponse{}
+	r.(resource.ResourceWithValidateConfig).ValidateConfig(context.Background(), resource.ValidateConfigRequest{Config: tfsdk.Config{Schema: s, Raw: planOf(t, s, ok).Raw}}, resp)
+	requireNoDiags(t, resp.Diagnostics)
+}
+
+func TestConnectExclusionsRefusedOverOneThousand(t *testing.T) {
+	seq := connectedSeq()
+	accountsSeq(seq, 1001)
+	f, c := newOrgFake(t, seq)
+	r := NewAWSOrganizationConnectResource()
+	s := configured(t, r, c)
+	plan := connectPlan()
+	plan.ExcludedAccountIDs = strList("222")
+
+	_, diags := doCreate(t, r, s, plan)
+
+	requireError(t, diags, "1000")
+	for _, p := range f.procedures() {
+		if strings.Contains(p, "saveSelection") {
+			t.Errorf("unexpected call %s", p)
+		}
+	}
+}
+
+func TestConnectFolderMissingShowsReason(t *testing.T) {
+	seq := connectedSeq()
+	seq["POST saveFolders"] = []fakeResponse{trpcFail(400, "Folder not found (folder_missing)")}
+	_, c := newOrgFake(t, seq)
+	r := NewAWSOrganizationConnectResource()
+	s := configured(t, r, c)
+
+	_, diags := doCreate(t, r, s, connectPlan())
+
+	requireError(t, diags, "folder_missing")
+}
+
+func TestConnectReadPrefersPendingChange(t *testing.T) {
+	_, c := newOrgFake(t, map[string][]fakeResponse{"GET get": {trpcOK(
+		`{"_id":"o1","root_id":"r-1","access":{"ou_ids":["ou-a"]},"realtime_regions":["eu-west-1","us-east-1"],"collector_skip_account_ids":[],"pending_change":{"collector_skip_account_ids":["333"]}}`)}})
+	r := NewAWSOrganizationConnectResource()
+	s := configured(t, r, c)
+
+	state, diags := doRead(t, r, s, connectState())
+	requireNoDiags(t, diags)
+
+	var got AWSOrganizationConnectResourceModel
+	getState(t, state, &got)
+	if strings.Join(listStrings(t, got.CollectorSkipAccountIDs), ",") != "333" {
+		t.Errorf("collector_skip_account_ids = %v", got.CollectorSkipAccountIDs)
+	}
+	if strings.Join(listStrings(t, got.EffectiveOrganizationalUnitIDs), ",") != "ou-a" {
+		t.Errorf("effective ou = %v", got.EffectiveOrganizationalUnitIDs)
+	}
+}
+
+func TestConnectReadWritesOutsideChangeIntoOrganizationalUnits(t *testing.T) {
+	_, c := newOrgFake(t, map[string][]fakeResponse{"GET get": {trpcOK(
+		`{"_id":"o1","root_id":"r-1","access":{"ou_ids":["ou-b"]},"realtime_regions":["ap-south-1"],"collector_skip_account_ids":[]}`)}})
+	r := NewAWSOrganizationConnectResource()
+	s := configured(t, r, c)
+
+	state, diags := doRead(t, r, s, connectState())
+	requireNoDiags(t, diags)
+
+	var got AWSOrganizationConnectResourceModel
+	getState(t, state, &got)
+	if strings.Join(listStrings(t, got.OrganizationalUnitIDs), ",") != "ou-b" ||
+		strings.Join(listStrings(t, got.EffectiveOrganizationalUnitIDs), ",") != "ou-b" {
+		t.Errorf("ou ids = %v / %v", got.OrganizationalUnitIDs, got.EffectiveOrganizationalUnitIDs)
+	}
+	if strings.Join(listStrings(t, got.RealtimeRegions), ",") != "ap-south-1" {
+		t.Errorf("realtime_regions = %v", got.RealtimeRegions)
+	}
+}
+
+func TestConnectReadKeepsConfiguredValuesWhenUnchanged(t *testing.T) {
+	_, c := newOrgFake(t, map[string][]fakeResponse{"GET get": {trpcOK(
+		`{"_id":"o1","root_id":"r-1","access":{"ou_ids":["ou-a"]},"realtime_regions":["us-east-1","eu-west-1"],"collector_skip_account_ids":[]}`)}})
+	r := NewAWSOrganizationConnectResource()
+	s := configured(t, r, c)
+
+	state, diags := doRead(t, r, s, connectState())
+	requireNoDiags(t, diags)
+
+	var got AWSOrganizationConnectResourceModel
+	getState(t, state, &got)
+	if strings.Join(listStrings(t, got.RealtimeRegions), ",") != "eu-west-1,us-east-1" {
+		t.Errorf("realtime_regions = %v", got.RealtimeRegions)
+	}
+}
+
+func TestConnectReadGoneRemovesState(t *testing.T) {
+	_, c := newOrgFake(t, map[string][]fakeResponse{"GET get": {trpcFail(404, "not found")}})
+	r := NewAWSOrganizationConnectResource()
+	s := configured(t, r, c)
+	state, diags := doRead(t, r, s, connectState())
+	requireNoDiags(t, diags)
+	if !state.Raw.IsNull() {
+		t.Error("state still set after a 404")
+	}
+}
+
+func TestConnectUpdateSavesWithoutWaiting(t *testing.T) {
+	seq := connectedSeq()
+	delete(seq, "POST verify")
+	f, c := newOrgFake(t, seq)
+	r := NewAWSOrganizationConnectResource()
+	s := configured(t, r, c)
+	plan := connectState()
+	plan.OrganizationalUnitIDs = strList("ou-b")
+	plan.EffectiveOrganizationalUnitIDs = types.ListUnknown(types.StringType)
+	plan.EffectiveRealtimeRegions = types.ListUnknown(types.StringType)
+	plan.CollectorSkipAccountIDs = types.ListUnknown(types.StringType)
+
+	state, diags := doUpdate(t, r, s, connectState(), plan)
+	requireNoDiags(t, diags)
+
+	want := "POST saveFolders,POST saveRealtimeRegions,POST saveSelection"
+	if got := strings.Join(f.procedures(), ","); got != want {
+		t.Errorf("calls = %s, want %s", got, want)
+	}
+	if got := jsonOf(t, f.bodyOf("saveFolders", 0)); got != `{"id":"o1","ou_ids":["ou-b"]}` {
+		t.Errorf("saveFolders = %s", got)
+	}
+	var got AWSOrganizationConnectResourceModel
+	getState(t, state, &got)
+	if got.RootID.ValueString() != "r-1" || strings.Join(listStrings(t, got.CollectorSkipAccountIDs), ",") != "999" {
+		t.Errorf("state = %+v", got)
+	}
+}
+
+func TestConnectDeleteCallsNothing(t *testing.T) {
+	f, c := newOrgFake(t, nil)
+	r := NewAWSOrganizationConnectResource()
+	s := configured(t, r, c)
+	requireNoDiags(t, doDelete(t, r, s, connectState()))
+	if len(f.procedures()) != 0 {
+		t.Errorf("API calls made: %v", f.procedures())
+	}
+}

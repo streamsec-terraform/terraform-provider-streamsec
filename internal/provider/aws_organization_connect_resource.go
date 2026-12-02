@@ -1,0 +1,414 @@
+package provider
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"sort"
+	"strings"
+	"terraform-provider-streamsec/internal/client"
+	"time"
+
+	"github.com/hashicorp/terraform-plugin-framework/attr"
+	"github.com/hashicorp/terraform-plugin-framework/diag"
+	"github.com/hashicorp/terraform-plugin-framework/path"
+	"github.com/hashicorp/terraform-plugin-framework/resource"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/booldefault"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/int64default"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/listdefault"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/types"
+)
+
+var _ resource.Resource = &AWSOrganizationConnectResource{}
+var _ resource.ResourceWithValidateConfig = &AWSOrganizationConnectResource{}
+
+func NewAWSOrganizationConnectResource() resource.Resource {
+	return &AWSOrganizationConnectResource{}
+}
+
+type AWSOrganizationConnectResource struct {
+	client *client.Client
+}
+
+type AWSOrganizationConnectResourceModel struct {
+	OrganizationID                 types.String `tfsdk:"organization_id"`
+	OrganizationalUnitIDs          types.List   `tfsdk:"organizational_unit_ids"`
+	RealtimeRegions                types.List   `tfsdk:"realtime_regions"`
+	AutoOnboard                    types.Bool   `tfsdk:"auto_onboard"`
+	IncludedAccountIDs             types.List   `tfsdk:"included_account_ids"`
+	ExcludedAccountIDs             types.List   `tfsdk:"excluded_account_ids"`
+	TimeoutMinutes                 types.Int64  `tfsdk:"timeout_minutes"`
+	RootID                         types.String `tfsdk:"root_id"`
+	EffectiveOrganizationalUnitIDs types.List   `tfsdk:"effective_organizational_unit_ids"`
+	EffectiveRealtimeRegions       types.List   `tfsdk:"effective_realtime_regions"`
+	CollectorSkipAccountIDs        types.List   `tfsdk:"collector_skip_account_ids"`
+}
+
+const maxSelectionAccounts = 1000
+const accountsPageSize = 100
+
+func (r *AWSOrganizationConnectResource) Metadata(ctx context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
+	resp.TypeName = req.ProviderTypeName + "_aws_organization_connect"
+}
+
+func emptyStringList() types.List {
+	return types.ListValueMust(types.StringType, []attr.Value{})
+}
+
+func (r *AWSOrganizationConnectResource) Schema(ctx context.Context, req resource.SchemaRequest, resp *resource.SchemaResponse) {
+	computedList := func(description string) schema.ListAttribute {
+		return schema.ListAttribute{Description: description, Computed: true, ElementType: types.StringType}
+	}
+	resp.Schema = schema.Schema{
+		MarkdownDescription: "Waits until Stream shows the AWS organization as connected, then saves the organizational units, real-time regions and account selection. Give top-level OUs only: Stream drops an OU under another chosen one. Delete does nothing; `streamsec_aws_organization` removes the organization.",
+		Attributes: map[string]schema.Attribute{
+			"organization_id": schema.StringAttribute{
+				Description: "The ID of the `streamsec_aws_organization` resource.",
+				Required:    true,
+				PlanModifiers: []planmodifier.String{
+					stringplanmodifier.RequiresReplace(),
+				},
+			},
+			"organizational_unit_ids": schema.ListAttribute{
+				Description: "The root ID or the OU IDs to scan.",
+				Required:    true,
+				ElementType: types.StringType,
+			},
+			"realtime_regions": schema.ListAttribute{
+				Description: "Regions for real-time events. Not set: Stream default. Empty: off.",
+				Optional:    true,
+				ElementType: types.StringType,
+			},
+			"auto_onboard": schema.BoolAttribute{
+				Description: "Onboard new accounts of the organization automatically.",
+				Optional:    true,
+				Computed:    true,
+				Default:     booldefault.StaticBool(true),
+			},
+			"included_account_ids": schema.ListAttribute{
+				Description: "Scan only these accounts. Not with `excluded_account_ids`. Up to 1000 accounts in the organization.",
+				Optional:    true,
+				Computed:    true,
+				ElementType: types.StringType,
+				Default:     listdefault.StaticValue(emptyStringList()),
+			},
+			"excluded_account_ids": schema.ListAttribute{
+				Description: "Scan all accounts except these. Not with `included_account_ids`. Up to 1000 accounts in the organization.",
+				Optional:    true,
+				Computed:    true,
+				ElementType: types.StringType,
+				Default:     listdefault.StaticValue(emptyStringList()),
+			},
+			"timeout_minutes": schema.Int64Attribute{
+				Description: "Minutes to wait for the organization to connect.",
+				Optional:    true,
+				Computed:    true,
+				Default:     int64default.StaticInt64(30),
+			},
+			"root_id": schema.StringAttribute{
+				Description:   "The root ID of the AWS organization.",
+				Computed:      true,
+				PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
+			},
+			"effective_organizational_unit_ids": computedList("The OU IDs as Stream stores them."),
+			"effective_realtime_regions":        computedList("The real-time regions as Stream stores them."),
+			"collector_skip_account_ids":        computedList("The accounts the collectors skip. Pass them to the install stack."),
+		},
+	}
+}
+
+func (r *AWSOrganizationConnectResource) Configure(ctx context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
+	if req.ProviderData == nil {
+		return
+	}
+	c, ok := req.ProviderData.(*client.Client)
+	if !ok {
+		resp.Diagnostics.AddError(
+			"Unexpected Resource Configure Type",
+			fmt.Sprintf("Expected *client.Client, got: %T. Please report this issue to the provider developers.", req.ProviderData),
+		)
+		return
+	}
+	r.client = c
+}
+
+func (r *AWSOrganizationConnectResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
+	var included, excluded types.List
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("included_account_ids"), &included)...)
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("excluded_account_ids"), &excluded)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	if len(included.Elements()) > 0 && len(excluded.Elements()) > 0 {
+		resp.Diagnostics.AddAttributeError(path.Root("excluded_account_ids"), "Conflicting account lists",
+			"Set either included_account_ids or excluded_account_ids, not both.")
+	}
+}
+
+func listToStrings(ctx context.Context, l types.List, diags *diag.Diagnostics) []string {
+	var out []string
+	if !l.IsNull() && !l.IsUnknown() {
+		diags.Append(l.ElementsAs(ctx, &out, false)...)
+	}
+	return out
+}
+
+func stringsToList(ctx context.Context, values []string, diags *diag.Diagnostics) types.List {
+	l, d := types.ListValueFrom(ctx, types.StringType, orgList(values))
+	diags.Append(d...)
+	return l
+}
+
+func sameStrings(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	a, b = append([]string(nil), a...), append([]string(nil), b...)
+	sort.Strings(a)
+	sort.Strings(b)
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// effectiveOrg returns the folders, real-time regions and skip list Stream will use: the pending change when it has one.
+func effectiveOrg(rec orgRecord) (ouIDs, regions, skip []string) {
+	ouIDs, regions, skip = rec.Access.OUIDs, rec.RealtimeRegions, rec.CollectorSkipAccountIDs
+	if p := rec.PendingChange; p != nil {
+		if p.OUIDs != nil {
+			ouIDs = p.OUIDs
+		}
+		if p.RealtimeRegions != nil {
+			regions = p.RealtimeRegions
+		}
+		if p.CollectorSkipAccountIDs != nil {
+			skip = p.CollectorSkipAccountIDs
+		}
+	}
+	return
+}
+
+func (r *AWSOrganizationConnectResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
+	var data AWSOrganizationConnectResourceModel
+	resp.Diagnostics.Append(req.Plan.Get(ctx, &data)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	rootID, err := r.waitConnected(ctx, data.OrganizationID.ValueString(), time.Duration(data.TimeoutMinutes.ValueInt64())*orgTimeoutUnit)
+	if err != nil {
+		resp.Diagnostics.AddError("The AWS organization is not connected", err.Error())
+		return
+	}
+	data.RootID = types.StringValue(rootID)
+	r.save(ctx, &data, &resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
+}
+
+// waitConnected polls verify until the organization is CONNECTED and has a root id.
+func (r *AWSOrganizationConnectResource) waitConnected(ctx context.Context, id string, timeout time.Duration) (string, error) {
+	api := orgAPI{r.client}
+	var rootID string
+	var last orgRecord
+	var roleFailingSince time.Time
+	err := waitFor(ctx, timeout, orgPollInterval, func() (bool, error) {
+		rec, err := api.verify(ctx, id)
+		if err != nil {
+			return false, err
+		}
+		last = rec
+		if rec.Status == "CONNECTED" {
+			rootID = rec.RootID
+			if rootID == "" {
+				got, err := api.get(ctx, id)
+				if err != nil {
+					return false, err
+				}
+				rootID = got.RootID
+			}
+			return rootID != "", nil
+		}
+		settling := false
+		for _, check := range rec.AccessChecks {
+			if check.State != "failed" {
+				continue
+			}
+			switch check.Code {
+			case "STACKSETS":
+				return false, fmt.Errorf("check STACKSETS failed: turn on trusted access for CloudFormation StackSets in AWS Organizations")
+			case "MANAGEMENT_ACCOUNT":
+				return false, fmt.Errorf("check MANAGEMENT_ACCOUNT failed: create the access stack in the management account of the AWS organization")
+			case "STACK":
+				return false, fmt.Errorf("check STACK failed: the access stack did not complete; read its events in CloudFormation")
+			case "ROLE", "READ_ORGANIZATION":
+				settling = true
+				if roleFailingSince.IsZero() {
+					roleFailingSince = time.Now()
+				}
+				if time.Since(roleFailingSince) >= roleSettling*orgTimeoutUnit {
+					return false, fmt.Errorf("check %s still failed %d minutes after the first failure: check the IAM role of the access stack", check.Code, roleSettling)
+				}
+			}
+		}
+		if !settling {
+			roleFailingSince = time.Time{}
+		}
+		return false, nil
+	})
+	if err != nil {
+		var checks []string
+		for _, c := range last.AccessChecks {
+			checks = append(checks, c.Code+"="+c.State)
+		}
+		return "", fmt.Errorf("organization %s: %s (status %q, checks: %s)", id, err, last.Status, strings.Join(checks, ", "))
+	}
+	return rootID, nil
+}
+
+// save sends folders, real-time regions and selection, then sets the computed values from the last answer.
+func (r *AWSOrganizationConnectResource) save(ctx context.Context, data *AWSOrganizationConnectResourceModel, diags *diag.Diagnostics) {
+	api := orgAPI{r.client}
+	id := data.OrganizationID.ValueString()
+	ouIDs := listToStrings(ctx, data.OrganizationalUnitIDs, diags)
+	included := listToStrings(ctx, data.IncludedAccountIDs, diags)
+	excluded := listToStrings(ctx, data.ExcludedAccountIDs, diags)
+	if diags.HasError() {
+		return
+	}
+	rec, err := api.saveFolders(ctx, id, ouIDs)
+	if err != nil {
+		diags.AddError("Error saving the organizational units", err.Error())
+		return
+	}
+	if !data.RealtimeRegions.IsNull() {
+		regions := listToStrings(ctx, data.RealtimeRegions, diags)
+		if diags.HasError() {
+			return
+		}
+		if rec, err = api.saveRealtimeRegions(ctx, id, regions); err != nil {
+			diags.AddError("Error saving the real-time regions", err.Error())
+			return
+		}
+	}
+	ticked, unticked, selectAll, err := r.selection(ctx, id, included, excluded)
+	if err != nil {
+		diags.AddError("Error choosing the accounts", err.Error())
+		return
+	}
+	if rec, err = api.saveSelection(ctx, id, ticked, unticked, data.AutoOnboard.ValueBool(), selectAll); err != nil {
+		diags.AddError("Error saving the account selection", err.Error())
+		return
+	}
+	ous, regions, skip := effectiveOrg(rec)
+	data.EffectiveOrganizationalUnitIDs = stringsToList(ctx, ous, diags)
+	data.EffectiveRealtimeRegions = stringsToList(ctx, regions, diags)
+	data.CollectorSkipAccountIDs = stringsToList(ctx, skip, diags)
+}
+
+// selection turns the include or exclude list into ticked and unticked accounts; no list selects all.
+func (r *AWSOrganizationConnectResource) selection(ctx context.Context, id string, included, excluded []string) (ticked, unticked []string, selectAll bool, err error) {
+	if len(included) == 0 && len(excluded) == 0 {
+		return nil, nil, true, nil
+	}
+	api := orgAPI{r.client}
+	var all []string
+	for skip := 0; ; skip += accountsPageSize {
+		page, err := api.accounts(ctx, id, skip, accountsPageSize)
+		if err != nil {
+			return nil, nil, false, err
+		}
+		if page.Current > maxSelectionAccounts {
+			return nil, nil, false, fmt.Errorf("the organization has %d accounts: included_account_ids and excluded_account_ids work up to %d accounts", page.Current, maxSelectionAccounts)
+		}
+		for _, a := range page.Results {
+			all = append(all, a.AWSAccountID)
+		}
+		if len(page.Results) == 0 || skip+accountsPageSize >= page.Total {
+			break
+		}
+	}
+	listed := map[string]bool{}
+	for _, a := range included {
+		listed[a] = true
+	}
+	for _, a := range excluded {
+		listed[a] = true
+	}
+	if len(included) > 0 {
+		ticked = included
+	}
+	for _, a := range all {
+		if len(included) > 0 && !listed[a] {
+			unticked = append(unticked, a)
+		}
+		if len(excluded) > 0 {
+			if listed[a] {
+				unticked = append(unticked, a)
+			} else {
+				ticked = append(ticked, a)
+			}
+		}
+	}
+	return ticked, unticked, false, nil
+}
+
+func (r *AWSOrganizationConnectResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
+	var data AWSOrganizationConnectResourceModel
+	resp.Diagnostics.Append(req.State.Get(ctx, &data)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	rec, err := orgAPI{r.client}.get(ctx, data.OrganizationID.ValueString())
+	if err != nil {
+		if isStatus(err, http.StatusNotFound) {
+			resp.State.RemoveResource(ctx)
+			return
+		}
+		resp.Diagnostics.AddError("Error reading the AWS organization", err.Error())
+		return
+	}
+	ous, regions, skip := effectiveOrg(rec)
+	if !sameStrings(ous, listToStrings(ctx, data.EffectiveOrganizationalUnitIDs, &resp.Diagnostics)) {
+		data.OrganizationalUnitIDs = stringsToList(ctx, ous, &resp.Diagnostics)
+	}
+	// Null realtime_regions means Stream default: no value to bring back.
+	if !data.RealtimeRegions.IsNull() && !sameStrings(regions, listToStrings(ctx, data.EffectiveRealtimeRegions, &resp.Diagnostics)) {
+		data.RealtimeRegions = stringsToList(ctx, regions, &resp.Diagnostics)
+	}
+	data.EffectiveOrganizationalUnitIDs = stringsToList(ctx, ous, &resp.Diagnostics)
+	data.EffectiveRealtimeRegions = stringsToList(ctx, regions, &resp.Diagnostics)
+	data.CollectorSkipAccountIDs = stringsToList(ctx, skip, &resp.Diagnostics)
+	if rec.RootID != "" {
+		data.RootID = types.StringValue(rec.RootID)
+	}
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
+}
+
+func (r *AWSOrganizationConnectResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
+	var plan, state AWSOrganizationConnectResourceModel
+	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	plan.RootID = state.RootID
+	r.save(ctx, &plan, &resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
+}
+
+func (r *AWSOrganizationConnectResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
+}
