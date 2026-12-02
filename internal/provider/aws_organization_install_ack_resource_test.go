@@ -117,6 +117,28 @@ func TestInstallAckSyncsOnceWithoutPendingChange(t *testing.T) {
 	}
 }
 
+func TestInstallAckSyncFailureWithoutPendingChangeIsWarning(t *testing.T) {
+	_, c := newOrgFake(t, map[string][]fakeResponse{
+		"POST verify": {trpcOK(doneRecord)},
+		"GET get":     {trpcOK(`{"_id":"o1","member_count":3}`)},
+		"POST sync":   {trpcFail(500, "boom")},
+	})
+	r := NewAWSOrganizationInstallAckResource()
+	s := configured(t, r, c)
+	state, diags := doCreate(t, r, s, ackPlan())
+	if diags.HasError() || len(diags.Warnings()) != 1 {
+		t.Fatalf("diagnostics: %s", diagsText(diags))
+	}
+	if !strings.Contains(diagsText(diags), "boom") {
+		t.Errorf("warning text: %s", diagsText(diags))
+	}
+	var got AWSOrganizationInstallAckResourceModel
+	getState(t, state, &got)
+	if got.MemberCount.ValueInt64() != 3 {
+		t.Errorf("state not saved: %s", got.MemberCount)
+	}
+}
+
 func TestInstallAckPendingAtTimeoutIsWarning(t *testing.T) {
 	_, c := newOrgFake(t, map[string][]fakeResponse{
 		"POST verify": {trpcOK(doneRecord)},

@@ -185,13 +185,13 @@ func (r *AWSOrganizationInstallAckResource) wait(ctx context.Context, data *AWSO
 	}
 	if err == nil && !started {
 		// Stream reads a new RetryToken only at the hourly sync: ask for one sync, one attempt.
-		if _, err := api.sync(ctx, id); err != nil {
-			diags.AddError("Error starting the sync", fmt.Sprintf("organization %s: %s", id, err))
-			return
-		}
-		if got, err = api.get(ctx, id); err != nil {
-			diags.AddError("Error reading the organization", fmt.Sprintf("organization %s: %s", id, err))
-			return
+		// The install is done, so a failure here is a warning and the state is still saved.
+		if _, serr := api.sync(ctx, id); serr != nil {
+			diags.AddWarning("Could not start a sync", fmt.Sprintf("organization %s: %s. Stream syncs at the next hourly sync.", id, serr))
+		} else if refreshed, gerr := api.get(ctx, id); gerr != nil {
+			diags.AddWarning("Could not refresh the organization", fmt.Sprintf("organization %s: %s", id, gerr))
+		} else {
+			got = refreshed
 		}
 	}
 	data.setCounts(got, diags)
