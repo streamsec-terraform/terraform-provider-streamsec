@@ -13,11 +13,13 @@ Waits until Stream shows the AWS organization as connected, then saves the organ
 ## Example Usage
 
 ```terraform
-# Create this after the access StackSet of the organization.
+# Create this after the access stack of the organization.
 resource "streamsec_aws_organization_connect" "main" {
   organization_id         = streamsec_aws_organization.main.id
   organizational_unit_ids = ["r-ab12"]
   realtime_regions        = ["us-east-1"]
+
+  depends_on = [aws_cloudformation_stack.access]
 }
 ```
 
@@ -34,7 +36,7 @@ resource "streamsec_aws_organization_connect" "main" {
 - `auto_onboard` (Boolean) Onboard new accounts of the organization automatically.
 - `excluded_account_ids` (List of String) Scan all accounts except these. Not with `included_account_ids`. Up to 1000 accounts in the organization.
 - `included_account_ids` (List of String) Scan only these accounts. The lists change scanning only. Not with `excluded_account_ids`. Up to 1000 accounts in the organization.
-- `realtime_regions` (List of String) Regions for real-time events. Not set: Stream default. Empty: off.
+- `realtime_regions` (List of String) Regions for real-time events. Not set: Stream default. Empty: off. Set back to null after a value: Stream keeps the last saved regions.
 - `timeout_minutes` (Number) Minutes to wait for the organization to connect.
 
 ### Read-Only

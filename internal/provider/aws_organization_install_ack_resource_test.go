@@ -34,7 +34,8 @@ const pendingJSON = `"pending_change":{"ou_ids":["ou-a"]}`
 func TestInstallAckWaitsForInstallDone(t *testing.T) {
 	f, c := newOrgFake(t, map[string][]fakeResponse{
 		"POST verify": {trpcOK(`{"_id":"o1","install_stack_status":"CREATE_IN_PROGRESS"}`), trpcOK(doneRecord)},
-		"GET get":     {trpcOK(`{"_id":"o1","member_count":12,"scanned_account_count":9}`)},
+		"GET get":     {trpcOK(`{"_id":"o1"}`), trpcOK(`{"_id":"o1","member_count":12,"scanned_account_count":9}`)},
+		"POST sync":   {trpcOK(`{"started":false}`)},
 	})
 	r := NewAWSOrganizationInstallAckResource()
 	s := configured(t, r, c)
@@ -45,7 +46,7 @@ func TestInstallAckWaitsForInstallDone(t *testing.T) {
 	if got.MemberCount.ValueInt64() != 12 || got.ScannedAccountCount.ValueInt64() != 9 {
 		t.Errorf("counts = %s, %s", got.MemberCount, got.ScannedAccountCount)
 	}
-	if got := strings.Join(f.procedures(), ","); got != "POST verify,POST verify,GET get" {
+	if got := strings.Join(f.procedures(), ","); got != "POST verify,POST verify,GET get,POST sync,GET get" {
 		t.Errorf("calls = %s", got)
 	}
 }
@@ -96,6 +97,26 @@ func TestInstallAckSyncsWhilePendingChange(t *testing.T) {
 	}
 }
 
+func TestInstallAckSyncsOnceWithoutPendingChange(t *testing.T) {
+	f, c := newOrgFake(t, map[string][]fakeResponse{
+		"POST verify": {trpcOK(doneRecord)},
+		"GET get":     {trpcOK(`{"_id":"o1","member_count":3}`), trpcOK(`{"_id":"o1","member_count":3,"scanned_account_count":2}`)},
+		"POST sync":   {trpcOK(`{"started":false}`)},
+	})
+	r := NewAWSOrganizationInstallAckResource()
+	s := configured(t, r, c)
+	state, diags := doCreate(t, r, s, ackPlan())
+	requireNoDiags(t, diags)
+	if got := strings.Join(f.procedures(), ","); got != "POST verify,GET get,POST sync,GET get" {
+		t.Errorf("calls = %s", got)
+	}
+	var got AWSOrganizationInstallAckResourceModel
+	getState(t, state, &got)
+	if got.ScannedAccountCount.ValueInt64() != 2 {
+		t.Errorf("scanned = %s", got.ScannedAccountCount)
+	}
+}
+
 func TestInstallAckPendingAtTimeoutIsWarning(t *testing.T) {
 	_, c := newOrgFake(t, map[string][]fakeResponse{
 		"POST verify": {trpcOK(doneRecord)},
@@ -126,6 +147,7 @@ func TestInstallAckTemplateUpdatesReadRetryToken(t *testing.T) {
 		"GET get": {trpcOK(`{"_id":"o1","template_updates":[` +
 			`{"stack":"install","command":"aws cloudformation update-stack --parameters ParameterKey=RetryToken,\"ParameterValue\":\"rev-abc123\""},` +
 			`{"stack":"access","command":"no token"}]}`)},
+		"POST sync": {trpcOK(`{"started":false}`)},
 	})
 	r := NewAWSOrganizationInstallAckResource()
 	s := configured(t, r, c)
@@ -146,7 +168,8 @@ func TestInstallAckTemplateUpdatesReadRetryToken(t *testing.T) {
 func TestInstallAckUpdateRunsTheSameWait(t *testing.T) {
 	f, c := newOrgFake(t, map[string][]fakeResponse{
 		"POST verify": {trpcOK(doneRecord)},
-		"GET get":     {trpcOK(`{"_id":"o1","member_count":7}`)},
+		"GET get":     {trpcOK(`{"_id":"o1"}`), trpcOK(`{"_id":"o1","member_count":7}`)},
+		"POST sync":   {trpcOK(`{"started":false}`)},
 	})
 	r := NewAWSOrganizationInstallAckResource()
 	s := configured(t, r, c)
@@ -154,7 +177,7 @@ func TestInstallAckUpdateRunsTheSameWait(t *testing.T) {
 	plan.InstallParametersHash = types.StringValue("h2")
 	state, diags := doUpdate(t, r, s, ackState(), plan)
 	requireNoDiags(t, diags)
-	if got := strings.Join(f.procedures(), ","); got != "POST verify,GET get" {
+	if got := strings.Join(f.procedures(), ","); got != "POST verify,GET get,POST sync,GET get" {
 		t.Errorf("calls = %s", got)
 	}
 	var got AWSOrganizationInstallAckResourceModel

@@ -9,6 +9,7 @@ import (
 	"terraform-provider-streamsec/internal/client"
 	"time"
 
+	"github.com/hashicorp/terraform-plugin-framework-validators/int64validator"
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
@@ -19,6 +20,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/listdefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 )
 
@@ -79,7 +81,7 @@ func (r *AWSOrganizationConnectResource) Schema(ctx context.Context, req resourc
 				ElementType: types.StringType,
 			},
 			"realtime_regions": schema.ListAttribute{
-				Description: "Regions for real-time events. Not set: Stream default. Empty: off.",
+				Description: "Regions for real-time events. Not set: Stream default. Empty: off. Set back to null after a value: Stream keeps the last saved regions.",
 				Optional:    true,
 				ElementType: types.StringType,
 			},
@@ -108,6 +110,7 @@ func (r *AWSOrganizationConnectResource) Schema(ctx context.Context, req resourc
 				Optional:    true,
 				Computed:    true,
 				Default:     int64default.StaticInt64(30),
+				Validators:  []validator.Int64{int64validator.AtLeast(1)},
 			},
 			"root_id": schema.StringAttribute{
 				Description:   "The root ID of the AWS organization.",

@@ -217,6 +217,21 @@ func TestOrgModifyPlanRefusesImmutableChanges(t *testing.T) {
 	}
 }
 
+func TestOrgModifyPlanAllowsUnknownPlannedValues(t *testing.T) {
+	_, c := newOrgFake(t, nil)
+	r := NewAWSOrganizationResource()
+	s := configured(t, r, c)
+	plan := orgState()
+	plan.DisplayName = types.StringUnknown()
+	plan.ManagementAccountID = types.StringUnknown()
+	plan.StackRegion = types.StringUnknown()
+	resp := &resource.ModifyPlanResponse{Plan: planOf(t, s, plan)}
+	r.(resource.ResourceWithModifyPlan).ModifyPlan(context.Background(), resource.ModifyPlanRequest{
+		Plan: planOf(t, s, plan), State: stateOf(t, s, orgState()),
+	}, resp)
+	requireNoDiags(t, resp.Diagnostics)
+}
+
 func TestOrgModifyPlanAllowsCreateDestroyAndRegionChange(t *testing.T) {
 	_, c := newOrgFake(t, nil)
 	r := NewAWSOrganizationResource()

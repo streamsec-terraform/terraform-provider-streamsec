@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"terraform-provider-streamsec/internal/client"
 
+	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
@@ -125,16 +126,17 @@ func (r *AWSOrganizationResource) ModifyPlan(ctx context.Context, req resource.M
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	refuse := func(name string, changed bool) {
-		if changed {
+	// An unknown planned value is not a change: Terraform calls ModifyPlan again at apply with the known value.
+	refuse := func(name string, planned, prior attr.Value) {
+		if !planned.IsUnknown() && !planned.Equal(prior) {
 			resp.Diagnostics.AddAttributeError(path.Root(name), "Attribute cannot change",
 				fmt.Sprintf("Stream has no API to change %s after the organization is created. Replacing the resource would delete the organization.", name))
 		}
 	}
-	refuse("display_name", !plan.DisplayName.Equal(state.DisplayName))
-	refuse("management_account_id", !plan.ManagementAccountID.Equal(state.ManagementAccountID))
-	refuse("stack_region", !plan.StackRegion.Equal(state.StackRegion))
-	refuse("management_collector", !plan.ManagementCollector.Equal(state.ManagementCollector))
+	refuse("display_name", plan.DisplayName, state.DisplayName)
+	refuse("management_account_id", plan.ManagementAccountID, state.ManagementAccountID)
+	refuse("stack_region", plan.StackRegion, state.StackRegion)
+	refuse("management_collector", plan.ManagementCollector, state.ManagementCollector)
 }
 
 func setToStrings(ctx context.Context, set types.Set, diags *diag.Diagnostics) []string {

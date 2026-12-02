@@ -9,11 +9,13 @@ import (
 	"terraform-provider-streamsec/internal/client"
 	"time"
 
+	"github.com/hashicorp/terraform-plugin-framework-validators/int64validator"
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/int64default"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 )
 
@@ -69,6 +71,7 @@ func (r *AWSOrganizationInstallAckResource) Schema(ctx context.Context, req reso
 				Optional:    true,
 				Computed:    true,
 				Default:     int64default.StaticInt64(60),
+				Validators:  []validator.Int64{int64validator.AtLeast(1)},
 			},
 			"member_count": schema.Int64Attribute{
 				Description: "The number of member accounts in the AWS organization.",
@@ -179,6 +182,17 @@ func (r *AWSOrganizationInstallAckResource) wait(ctx context.Context, data *AWSO
 	if err != nil {
 		diags.AddWarning("A change is still pending",
 			fmt.Sprintf("organization %s still has a pending change after %s. Stream applies it at the next hourly sync.", id, timeout))
+	}
+	if err == nil && !started {
+		// Stream reads a new RetryToken only at the hourly sync: ask for one sync, one attempt.
+		if _, err := api.sync(ctx, id); err != nil {
+			diags.AddError("Error starting the sync", fmt.Sprintf("organization %s: %s", id, err))
+			return
+		}
+		if got, err = api.get(ctx, id); err != nil {
+			diags.AddError("Error reading the organization", fmt.Sprintf("organization %s: %s", id, err))
+			return
+		}
 	}
 	data.setCounts(got, diags)
 }

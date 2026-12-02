@@ -6,7 +6,10 @@ import (
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
+	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
+	rschema "github.com/hashicorp/terraform-plugin-framework/resource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 )
@@ -413,5 +416,24 @@ func TestConnectModifyPlanLeavesComputedUnknownOnFolderEdit(t *testing.T) {
 	got := runConnectModifyPlan(t, plan)
 	if !got.EffectiveOrganizationalUnitIDs.IsUnknown() || !got.EffectiveRealtimeRegions.IsUnknown() || !got.CollectorSkipAccountIDs.IsUnknown() {
 		t.Errorf("computed values should be unknown: %v %v %v", got.EffectiveOrganizationalUnitIDs, got.EffectiveRealtimeRegions, got.CollectorSkipAccountIDs)
+	}
+}
+
+func TestTimeoutMinutesMustBePositive(t *testing.T) {
+	for name, r := range map[string]resource.Resource{"connect": NewAWSOrganizationConnectResource(), "install_ack": NewAWSOrganizationInstallAckResource()} {
+		t.Run(name, func(t *testing.T) {
+			_, c := newOrgFake(t, nil)
+			s := configured(t, r, c)
+			attr := s.Attributes["timeout_minutes"].(rschema.Int64Attribute)
+			for v, wantErr := range map[int64]bool{0: true, 1: false, 60: false} {
+				resp := &validator.Int64Response{}
+				for _, val := range attr.Validators {
+					val.ValidateInt64(context.Background(), validator.Int64Request{Path: path.Root("timeout_minutes"), ConfigValue: types.Int64Value(v)}, resp)
+				}
+				if resp.Diagnostics.HasError() != wantErr {
+					t.Errorf("timeout_minutes=%d: error = %v, want %v", v, resp.Diagnostics.HasError(), wantErr)
+				}
+			}
+		})
 	}
 }
