@@ -144,15 +144,17 @@ func TestConnectRoleFailureIsRetried(t *testing.T) {
 	_, diags := doCreate(t, r, s, connectPlan())
 	requireNoDiags(t, diags)
 
-	seq = connectedSeq()
-	seq["POST verify"] = []fakeResponse{trpcOK(`{"status":"PENDING_DEPLOY","access_checks":[{"code":"ROLE","state":"failed"}]}`)}
-	_, c = newOrgFake(t, seq)
-	r = NewAWSOrganizationConnectResource()
-	s = configured(t, r, c)
-	plan := connectPlan()
-	plan.TimeoutMinutes = types.Int64Value(1000)
-	_, diags = doCreate(t, r, s, plan)
-	requireError(t, diags, "ROLE")
+	for _, code := range []string{"ROLE", "READ_ORGANIZATION"} {
+		seq = connectedSeq()
+		seq["POST verify"] = []fakeResponse{trpcOK(`{"status":"PENDING_DEPLOY","access_checks":[{"code":"` + code + `","state":"failed"}]}`)}
+		_, c = newOrgFake(t, seq)
+		r = NewAWSOrganizationConnectResource()
+		s := configured(t, r, c)
+		plan := connectPlan()
+		plan.TimeoutMinutes = types.Int64Value(1000)
+		_, diags = doCreate(t, r, s, plan)
+		requireError(t, diags, code, "after the first failure")
+	}
 }
 
 func TestConnectFailedCheckStopsAtOnce(t *testing.T) {
@@ -376,5 +378,40 @@ func TestConnectDeleteCallsNothing(t *testing.T) {
 	requireNoDiags(t, doDelete(t, r, s, connectState()))
 	if len(f.procedures()) != 0 {
 		t.Errorf("API calls made: %v", f.procedures())
+	}
+}
+
+func runConnectModifyPlan(t *testing.T, plan AWSOrganizationConnectResourceModel) AWSOrganizationConnectResourceModel {
+	t.Helper()
+	_, c := newOrgFake(t, nil)
+	r := NewAWSOrganizationConnectResource()
+	s := configured(t, r, c)
+	resp := &resource.ModifyPlanResponse{Plan: planOf(t, s, plan)}
+	r.(resource.ResourceWithModifyPlan).ModifyPlan(context.Background(), resource.ModifyPlanRequest{
+		Plan: planOf(t, s, plan), State: stateOf(t, s, connectState()),
+	}, resp)
+	requireNoDiags(t, resp.Diagnostics)
+	var got AWSOrganizationConnectResourceModel
+	requireNoDiags(t, resp.Plan.Get(context.Background(), &got))
+	return got
+}
+
+func TestConnectModifyPlanKeepsComputedValuesOnAccountEdit(t *testing.T) {
+	plan := connectPlan()
+	plan.ExcludedAccountIDs = strList("222")
+	got := runConnectModifyPlan(t, plan)
+	if !got.EffectiveOrganizationalUnitIDs.Equal(strList("ou-a")) ||
+		!got.EffectiveRealtimeRegions.Equal(strList("eu-west-1", "us-east-1")) ||
+		!got.CollectorSkipAccountIDs.Equal(strList()) {
+		t.Errorf("computed values = %v %v %v", got.EffectiveOrganizationalUnitIDs, got.EffectiveRealtimeRegions, got.CollectorSkipAccountIDs)
+	}
+}
+
+func TestConnectModifyPlanLeavesComputedUnknownOnFolderEdit(t *testing.T) {
+	plan := connectPlan()
+	plan.OrganizationalUnitIDs = strList("ou-b")
+	got := runConnectModifyPlan(t, plan)
+	if !got.EffectiveOrganizationalUnitIDs.IsUnknown() || !got.EffectiveRealtimeRegions.IsUnknown() || !got.CollectorSkipAccountIDs.IsUnknown() {
+		t.Errorf("computed values should be unknown: %v %v %v", got.EffectiveOrganizationalUnitIDs, got.EffectiveRealtimeRegions, got.CollectorSkipAccountIDs)
 	}
 }

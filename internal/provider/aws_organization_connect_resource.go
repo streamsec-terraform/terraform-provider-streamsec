@@ -24,6 +24,7 @@ import (
 
 var _ resource.Resource = &AWSOrganizationConnectResource{}
 var _ resource.ResourceWithValidateConfig = &AWSOrganizationConnectResource{}
+var _ resource.ResourceWithModifyPlan = &AWSOrganizationConnectResource{}
 
 func NewAWSOrganizationConnectResource() resource.Resource {
 	return &AWSOrganizationConnectResource{}
@@ -146,6 +147,27 @@ func (r *AWSOrganizationConnectResource) ValidateConfig(ctx context.Context, req
 		resp.Diagnostics.AddAttributeError(path.Root("excluded_account_ids"), "Conflicting account lists",
 			"Set either included_account_ids or excluded_account_ids, not both.")
 	}
+}
+
+// ModifyPlan keeps the computed values from state when folders and regions do not change:
+// account choice, auto_onboard and timeout cannot change them.
+func (r *AWSOrganizationConnectResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	if req.State.Raw.IsNull() || req.Plan.Raw.IsNull() {
+		return
+	}
+	var plan, state AWSOrganizationConnectResourceModel
+	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	if !plan.OrganizationalUnitIDs.Equal(state.OrganizationalUnitIDs) || !plan.RealtimeRegions.Equal(state.RealtimeRegions) {
+		return
+	}
+	plan.EffectiveOrganizationalUnitIDs = state.EffectiveOrganizationalUnitIDs
+	plan.EffectiveRealtimeRegions = state.EffectiveRealtimeRegions
+	plan.CollectorSkipAccountIDs = state.CollectorSkipAccountIDs
+	resp.Diagnostics.Append(resp.Plan.Set(ctx, &plan)...)
 }
 
 func listToStrings(ctx context.Context, l types.List, diags *diag.Diagnostics) []string {
@@ -403,7 +425,14 @@ func (r *AWSOrganizationConnectResource) Update(ctx context.Context, req resourc
 		return
 	}
 	plan.RootID = state.RootID
+	planned := plan
 	r.save(ctx, &plan, &resp.Diagnostics)
+	// A planned (known) value must not change in apply.
+	if !planned.EffectiveOrganizationalUnitIDs.IsUnknown() {
+		plan.EffectiveOrganizationalUnitIDs = planned.EffectiveOrganizationalUnitIDs
+		plan.EffectiveRealtimeRegions = planned.EffectiveRealtimeRegions
+		plan.CollectorSkipAccountIDs = planned.CollectorSkipAccountIDs
+	}
 	if resp.Diagnostics.HasError() {
 		return
 	}
