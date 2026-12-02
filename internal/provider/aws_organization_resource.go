@@ -61,7 +61,7 @@ func computedOnce(description string) schema.StringAttribute {
 
 func (r *AWSOrganizationResource) Schema(ctx context.Context, req resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
-		MarkdownDescription: "An AWS organization connected to Stream Security. Stream cannot change `display_name`, `management_account_id`, `stack_region` or `management_collector` after creation, and import is not supported.",
+		MarkdownDescription: "An AWS organization connected to Stream Security. Stream cannot change `display_name`, `management_account_id`, `stack_region` or `management_collector` after creation, and import is refused: the collection token cannot be read back.",
 		Attributes: map[string]schema.Attribute{
 			"id":                    computedOnce("The internal ID of the organization."),
 			"display_name":          schema.StringAttribute{Description: "The display name. Fixed at creation.", Required: true},

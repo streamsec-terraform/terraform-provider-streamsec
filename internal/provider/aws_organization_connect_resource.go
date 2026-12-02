@@ -74,7 +74,7 @@ func (r *AWSOrganizationConnectResource) Schema(ctx context.Context, req resourc
 				},
 			},
 			"organizational_unit_ids": schema.ListAttribute{
-				Description: "The root ID or the OU IDs to scan.",
+				Description: "The root ID or the top-level OU IDs to scan. Top-level OUs only.",
 				Required:    true,
 				ElementType: types.StringType,
 			},
@@ -90,7 +90,7 @@ func (r *AWSOrganizationConnectResource) Schema(ctx context.Context, req resourc
 				Default:     booldefault.StaticBool(true),
 			},
 			"included_account_ids": schema.ListAttribute{
-				Description: "Scan only these accounts. Not with `excluded_account_ids`. Up to 1000 accounts in the organization.",
+				Description: "Scan only these accounts. The lists change scanning only. Not with `excluded_account_ids`. Up to 1000 accounts in the organization.",
 				Optional:    true,
 				Computed:    true,
 				ElementType: types.StringType,
