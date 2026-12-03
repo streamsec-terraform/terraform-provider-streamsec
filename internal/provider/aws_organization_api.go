@@ -206,6 +206,26 @@ func parseStackLink(link string) (stackValues, error) {
 	return values, nil
 }
 
+// streamRetry counts Stream errors in a row during a wait.
+type streamRetry struct{ failures int }
+
+// check returns retry=true for a network error or 5xx that is not the streamRetryLimit-th in a row.
+// It returns err for a 4xx or the last allowed failure; a nil err resets the count.
+func (s *streamRetry) check(err error) (retry bool, out error) {
+	if err == nil {
+		s.failures = 0
+		return false, nil
+	}
+	var apiErr *client.APIError
+	if s.failures++; s.failures < streamRetryLimit && (!errors.As(err, &apiErr) || apiErr.StatusCode >= 500) {
+		return true, nil
+	}
+	return false, err
+}
+
+// streamRetryLimit is how many transient Stream errors in a row end a wait.
+const streamRetryLimit = 3
+
 // waitFor runs check at once and then every interval until it returns true, fails or the timeout passes.
 func waitFor(ctx context.Context, timeout, interval time.Duration, check func() (bool, error)) error {
 	deadline := time.Now().Add(timeout)

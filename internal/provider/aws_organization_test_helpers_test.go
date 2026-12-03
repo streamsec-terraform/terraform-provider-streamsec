@@ -14,7 +14,7 @@ import (
 )
 
 // orgFake answers tRPC calls by "METHOD procedure" (the query string is ignored) from a
-// sequence of responses; the last one repeats. It records every call.
+// sequence of responses; the last one repeats. It records every call; a GET's Body is its decoded input query value.
 type orgFake struct {
 	t     *testing.T
 	mu    sync.Mutex
@@ -44,6 +44,11 @@ func (f *orgFake) serve(w http.ResponseWriter, r *http.Request) {
 	if len(raw) > 0 {
 		if err := json.Unmarshal(raw, &call.Body); err != nil {
 			f.t.Errorf("request body is not a JSON object: %s", err)
+		}
+	}
+	if input := r.URL.Query().Get("input"); r.Method == http.MethodGet && input != "" {
+		if err := json.Unmarshal([]byte(input), &call.Body); err != nil {
+			f.t.Errorf("input is not a JSON object: %s", err)
 		}
 	}
 	f.mu.Lock()
@@ -76,7 +81,7 @@ func (f *orgFake) procedures() []string {
 	return out
 }
 
-// bodyOf returns the body of the n-th call to the procedure.
+// bodyOf returns the body (for a GET, the input) of the n-th call to the procedure.
 func (f *orgFake) bodyOf(procedure string, n int) map[string]interface{} {
 	f.mu.Lock()
 	defer f.mu.Unlock()

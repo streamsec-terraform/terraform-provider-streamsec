@@ -36,7 +36,7 @@ resource "streamsec_aws_organization_connect" "main" {
 - `auto_onboard` (Boolean) Onboard new accounts of the organization automatically.
 - `excluded_account_ids` (List of String) Scan all accounts except these. Not with `included_account_ids`. Up to 1000 accounts in the organization.
 - `included_account_ids` (List of String) Scan only these accounts. The lists change scanning only. Not with `excluded_account_ids`. Up to 1000 accounts in the organization.
-- `realtime_regions` (List of String) Regions for real-time events. Not set: Stream default. Empty: off. Set back to null after a value: Stream keeps the last saved regions.
+- `realtime_regions` (List of String) Regions for real-time events. Not set: what Stream found, which can mean off. Empty: off. Set back to null after a value: Stream keeps the last saved regions.
 - `timeout_minutes` (Number) Minutes to wait for the organization to connect.
 
 ### Read-Only

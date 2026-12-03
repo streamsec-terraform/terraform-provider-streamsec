@@ -2,7 +2,6 @@ package provider
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"terraform-provider-streamsec/internal/client"
 	"time"
@@ -50,7 +49,7 @@ func (r *AWSLogSourceInstallAckResource) Schema(ctx context.Context, req resourc
 				PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
 			},
 			"log_source_id": schema.StringAttribute{
-				Description:   "The ID of the `streamsec_aws_log_source` resource.",
+				Description:   "The ID of the `streamsec_aws_log_source` resource. Changing it replaces the resource.",
 				Required:      true,
 				PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplace()},
 			},
@@ -60,7 +59,7 @@ func (r *AWSLogSourceInstallAckResource) Schema(ctx context.Context, req resourc
 				Optional:    true,
 			},
 			"timeout_minutes": schema.Int64Attribute{
-				Description: "Minutes to wait for the install.",
+				Description: "Minutes to wait for the install. Default `30`.",
 				Optional:    true,
 				Computed:    true,
 				Default:     int64default.StaticInt64(30),
@@ -89,8 +88,8 @@ func (r *AWSLogSourceInstallAckResource) Configure(ctx context.Context, req reso
 	r.client = c
 }
 
-// ackGrace is how many reads in a row may fail or answer "unknown" before the wait stops.
-const ackGrace = 3
+// logSourceAckGrace is how many reads in a row may answer "unknown" before the wait stops.
+const logSourceAckGrace = 3
 
 func (r *AWSLogSourceInstallAckResource) wait(ctx context.Context, data *AWSLogSourceInstallAckResourceModel, diags *diag.Diagnostics) {
 	api := logSourceAPI{r.client}
@@ -99,19 +98,15 @@ func (r *AWSLogSourceInstallAckResource) wait(ctx context.Context, data *AWSLogS
 
 	status := "not found"
 	var warning string
-	failures, unknowns := 0, 0
+	var retry streamRetry
+	unknowns := 0
 	err := waitFor(ctx, timeout, orgPollInterval, func() (bool, error) {
 		ans, err := api.readStack(ctx, id)
-		if err != nil {
-			var apiErr *client.APIError
-			if failures++; failures < ackGrace && (!errors.As(err, &apiErr) || apiErr.StatusCode >= 500) {
-				return false, nil
-			}
+		if again, err := retry.check(err); again || err != nil {
 			return false, err
 		}
-		failures = 0
 		if ans.State == "unknown" {
-			if unknowns++; unknowns < ackGrace {
+			if unknowns++; unknowns < logSourceAckGrace {
 				return false, nil
 			}
 			status = "unknown"

@@ -315,3 +315,35 @@ func TestOrgImportIsRefused(t *testing.T) {
 	r.(resource.ResourceWithImportState).ImportState(context.Background(), resource.ImportStateRequest{ID: "o1"}, resp)
 	requireError(t, resp.Diagnostics, "import")
 }
+
+func TestOrgDeleteRetriesTransientErrors(t *testing.T) {
+	cases := []struct {
+		name      string
+		list      []fakeResponse
+		wantErr   string
+		wantCalls int
+	}{
+		{"transient then success", []fakeResponse{trpcFail(500, "boom"), trpcOK(`[]`)}, "", 2},
+		{"three in a row", []fakeResponse{trpcFail(503, "unavailable")}, "503", 3},
+		{"client error at once", []fakeResponse{trpcFail(403, "forbidden")}, "403", 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f, c := newOrgFake(t, map[string][]fakeResponse{
+				"POST delete": {trpcOK(`{"deleted":false}`)},
+				"GET list":    tc.list,
+			})
+			r := NewAWSOrganizationResource()
+			s := configured(t, r, c)
+			diags := doDelete(t, r, s, orgState())
+			if tc.wantErr == "" {
+				requireNoDiags(t, diags)
+			} else {
+				requireError(t, diags, "removal continues", tc.wantErr)
+			}
+			if n := len(f.procedures()) - 1; n != tc.wantCalls {
+				t.Errorf("list calls = %d, want %d", n, tc.wantCalls)
+			}
+		})
+	}
+}

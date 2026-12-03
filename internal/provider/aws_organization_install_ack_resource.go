@@ -82,7 +82,7 @@ func (r *AWSOrganizationInstallAckResource) Schema(ctx context.Context, req reso
 				Computed:    true,
 			},
 			"template_updates": schema.ListNestedAttribute{
-				Description: "Template updates available. Set `retry_token` of the module to the value to take one.",
+				Description: "Template updates available. Set `retry_token` of the module to the value to take one. A `retry_token` change updates both stacks (access and install).",
 				Computed:    true,
 				NestedObject: schema.NestedAttributeObject{
 					Attributes: map[string]schema.Attribute{
@@ -136,9 +136,10 @@ func (r *AWSOrganizationInstallAckResource) wait(ctx context.Context, data *AWSO
 	deadline := time.Now().Add(timeout)
 
 	var last orgRecord
+	var retry streamRetry
 	err := waitFor(ctx, timeout, orgPollInterval, func() (bool, error) {
 		rec, err := api.verify(ctx, id)
-		if err != nil {
+		if again, err := retry.check(err); again || err != nil {
 			return false, err
 		}
 		last = rec
@@ -157,10 +158,11 @@ func (r *AWSOrganizationInstallAckResource) wait(ctx context.Context, data *AWSO
 	started := false
 	hard := false
 	var got orgRecord
+	retry = streamRetry{}
 	err = waitFor(ctx, time.Until(deadline), orgPollInterval, func() (bool, error) {
 		rec, err := api.get(ctx, id)
-		if err != nil {
-			hard = true
+		if again, err := retry.check(err); again || err != nil {
+			hard = err != nil
 			return false, err
 		}
 		got = rec
@@ -168,8 +170,9 @@ func (r *AWSOrganizationInstallAckResource) wait(ctx context.Context, data *AWSO
 			return true, nil
 		}
 		if !started {
-			if started, err = api.sync(ctx, id); err != nil {
-				hard = true
+			started, err = api.sync(ctx, id)
+			if again, err := retry.check(err); again || err != nil {
+				hard = err != nil
 				return false, err
 			}
 		}

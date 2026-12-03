@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"terraform-provider-streamsec/internal/client"
 
@@ -34,17 +35,17 @@ var _ resource.ResourceWithModifyPlan = &AWSLogSourceResource{}
 
 // The backend's rules (packages/schema/src/integrations.ts).
 var (
-	streamIDPattern        = regexp.MustCompile(`^[0-9a-f]{24}$`)
-	logSourceRegionPattern = regexp.MustCompile(`^[a-z]{2}(-[a-z]+)+-\d{1,2}$`)
-	ouIDPattern            = regexp.MustCompile(`^(r-[0-9a-z]{4,32}|ou-[0-9a-z]{4,32}-[0-9a-z]{8,32})$`)
-	bucketPattern          = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$`)
-	kmsKeyPattern          = regexp.MustCompile(`^arn:aws[a-z-]*:kms:[a-z0-9-]+:\d{12}:key/(mrk-[0-9a-f]{32}|[0-9a-f-]{36})$`)
-	topicPattern           = regexp.MustCompile(`^arn:aws[a-z-]*:sns:[a-z0-9-]+:\d{12}:[A-Za-z0-9_-]{1,256}$`)
+	logSourceStreamIDPattern = regexp.MustCompile(`^[0-9a-f]{24}$`)
+	logSourceRegionPattern   = regexp.MustCompile(`^[a-z]{2}(-[a-z]+)+-\d{1,2}$`)
+	logSourceOUIDPattern     = regexp.MustCompile(`^(r-[0-9a-z]{4,32}|ou-[0-9a-z]{4,32}-[0-9a-z]{8,32})$`)
+	logSourceBucketPattern   = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$`)
+	logSourceKMSKeyPattern   = regexp.MustCompile(`^arn:aws[a-z-]*:kms:[a-z0-9-]+:\d{12}:key/(mrk-[0-9a-f]{32}|[0-9a-f-]{36})$`)
+	logSourceTopicPattern    = regexp.MustCompile(`^arn:aws[a-z-]*:sns:[a-z0-9-]+:\d{12}:[A-Za-z0-9_-]{1,256}$`)
 )
 
 const (
-	onlyFoldersLimit = 10
-	skipFoldersLimit = 100
+	logSourceOnlyFoldersLimit = 10
+	logSourceSkipFoldersLimit = 100
 )
 
 func NewAWSLogSourceResource() resource.Resource {
@@ -88,34 +89,34 @@ func (r *AWSLogSourceResource) Schema(ctx context.Context, req resource.SchemaRe
 		return []validator.String{stringvalidator.RegexMatches(re, "must be "+what)}
 	}
 	resp.Schema = schema.Schema{
-		MarkdownDescription: "An AWS log source in Stream Security: an S3 bucket of logs, or EKS audit logs of one account or of OUs. Deploy the stack from `stack_name`, `stack_region`, `template_url` and `parameters`. Do not use `create_before_destroy`.",
+		MarkdownDescription: "An AWS log source in Stream Security: an S3 bucket of logs, or EKS audit logs of one account or of OUs. Deploy the stack from `stack_name`, `stack_region`, `template_url` and `parameters`. Do not use `create_before_destroy`.\n\nThe collection token is in `parameters` (sensitive). Import is not supported.",
 		Attributes: map[string]schema.Attribute{
 			"id": computedOnce("The ID of the log source."),
 			"kind": schema.StringAttribute{
-				Description:   "`bucket`, `eks_account` or `eks_org`.",
+				Description:   "`bucket`, `eks_account` or `eks_org`. Changing it replaces the resource.",
 				Required:      true,
 				Validators:    []validator.String{stringvalidator.OneOf("bucket", "eks_account", "eks_org")},
 				PlanModifiers: replace,
 			},
 			"account_id": schema.StringAttribute{
-				Description:   "The Stream ID of the AWS account. For `bucket` and `eks_account`.",
+				Description:   "The Stream ID of the AWS account. For `bucket` and `eks_account`. Changing it replaces the resource.",
 				Optional:      true,
-				Validators:    matches(streamIDPattern, "a Stream account ID (24 hex characters)"),
+				Validators:    matches(logSourceStreamIDPattern, "a Stream account ID (24 hex characters)"),
 				PlanModifiers: replace,
 			},
 			"organization_id": schema.StringAttribute{
-				Description:   "The Stream ID of a connected AWS organization. Optional, for `eks_org`.",
+				Description:   "The Stream ID of a connected AWS organization. Optional, for `eks_org`. Changing it replaces the resource.",
 				Optional:      true,
-				Validators:    matches(streamIDPattern, "a Stream organization ID (24 hex characters)"),
+				Validators:    matches(logSourceStreamIDPattern, "a Stream organization ID (24 hex characters)"),
 				PlanModifiers: replace,
 			},
 			"ou_ids": schema.ListAttribute{
-				Description: "The root ID or OU IDs. For `eks_org`.",
+				Description: "The root ID or OU IDs. For `eks_org`. Changing it replaces the resource.",
 				Optional:    true,
 				ElementType: types.StringType,
 				Validators: []validator.List{
 					listvalidator.SizeAtLeast(1),
-					listvalidator.ValueStringsAre(stringvalidator.RegexMatches(ouIDPattern, "must be a root ID (r-...) or an OU ID (ou-...)")),
+					listvalidator.ValueStringsAre(stringvalidator.RegexMatches(logSourceOUIDPattern, "must be a root ID (r-...) or an OU ID (ou-...)")),
 				},
 				PlanModifiers: []planmodifier.List{listplanmodifier.RequiresReplace()},
 			},
@@ -127,23 +128,23 @@ func (r *AWSLogSourceResource) Schema(ctx context.Context, req resource.SchemaRe
 					listvalidator.SizeAtLeast(1),
 					listvalidator.ValueStringsAre(stringvalidator.RegexMatches(logSourceRegionPattern, "must be an AWS region")),
 				},
-				PlanModifiers: []planmodifier.List{listplanmodifier.RequiresReplaceIf(regionsReplaceIf,
+				PlanModifiers: []planmodifier.List{listplanmodifier.RequiresReplaceIf(logSourceRegionsReplaceIf,
 					"Replaces the resource for kind eks_org.", "Replaces the resource for kind `eks_org`.")},
 			},
 			"bucket": schema.StringAttribute{
-				Description:   "The bucket name. For `bucket`.",
+				Description:   "The bucket name. For `bucket`. Changing it replaces the resource.",
 				Optional:      true,
-				Validators:    matches(bucketPattern, "an S3 bucket name"),
+				Validators:    matches(logSourceBucketPattern, "an S3 bucket name"),
 				PlanModifiers: replace,
 			},
 			"region": schema.StringAttribute{
-				Description:   "The bucket region. For `bucket`.",
+				Description:   "The bucket region. For `bucket`. Changing it replaces the resource.",
 				Optional:      true,
 				Validators:    matches(logSourceRegionPattern, "an AWS region"),
 				PlanModifiers: replace,
 			},
 			"read": schema.StringAttribute{
-				Description: "`all`, `only` or `skip` the folders. For `bucket`. Changes in place.",
+				Description: "`all`, `only` or `skip` the folders. For `bucket`. Default `all`. Changes in place.",
 				Optional:    true,
 				Computed:    true,
 				Default:     stringdefault.StaticString("all"),
@@ -155,17 +156,17 @@ func (r *AWSLogSourceResource) Schema(ctx context.Context, req resource.SchemaRe
 				ElementType: types.StringType,
 			},
 			"kms_key_arn": schema.StringAttribute{
-				Description: "KMS key ARN of the bucket files. For `bucket`. Not set: Stream finds it at plan.",
+				Description: "KMS key ARN of the bucket files. For `bucket`. Not set: Stream finds it at plan. Changing it replaces the resource.",
 				Optional:    true,
 				Computed:    true,
-				Validators:  matches(kmsKeyPattern, "a KMS key ARN, not an alias"),
+				Validators:  matches(logSourceKMSKeyPattern, "a KMS key ARN, not an alias"),
 				PlanModifiers: []planmodifier.String{
-					keepPriorValue{},
+					logSourceKeepPriorValue{},
 					stringplanmodifier.RequiresReplace(),
 				},
 			},
 			"delivery_mode": schema.StringAttribute{
-				Description:   "How new files reach the collector: `eventbridge`, `sqs`, `sns` or `controltower` (the last two need `topic_arn`). For `bucket`.",
+				Description:   "How new files reach the collector: `eventbridge`, `sqs`, `sns` or `controltower` (the last two need `topic_arn`). For `bucket`. Default `eventbridge`. Changing it replaces the resource.",
 				Optional:      true,
 				Computed:      true,
 				Default:       stringdefault.StaticString("eventbridge"),
@@ -173,13 +174,13 @@ func (r *AWSLogSourceResource) Schema(ctx context.Context, req resource.SchemaRe
 				PlanModifiers: replace,
 			},
 			"topic_arn": schema.StringAttribute{
-				Description:   "The SNS topic for `sns` and `controltower`. For `bucket`.",
+				Description:   "The SNS topic for `sns` and `controltower`. For `bucket`. Changing it replaces the resource.",
 				Optional:      true,
-				Validators:    matches(topicPattern, "an SNS topic ARN"),
+				Validators:    matches(logSourceTopicPattern, "an SNS topic ARN"),
 				PlanModifiers: replace,
 			},
 			"eks_audit_files": schema.BoolAttribute{
-				Description:   "The bucket holds EKS audit logs from Firehose. For `bucket`.",
+				Description:   "The bucket holds EKS audit logs from Firehose. For `bucket`. Default `false`. Changing it replaces the resource.",
 				Optional:      true,
 				Computed:      true,
 				Default:       booldefault.StaticBool(false),
@@ -208,7 +209,7 @@ func (r *AWSLogSourceResource) Schema(ctx context.Context, req resource.SchemaRe
 	}
 }
 
-func regionsReplaceIf(ctx context.Context, req planmodifier.ListRequest, resp *listplanmodifier.RequiresReplaceIfFuncResponse) {
+func logSourceRegionsReplaceIf(ctx context.Context, req planmodifier.ListRequest, resp *listplanmodifier.RequiresReplaceIfFuncResponse) {
 	var kind types.String
 	resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root("kind"), &kind)...)
 	resp.RequiresReplace = kind.ValueString() == "eks_org"
@@ -229,17 +230,19 @@ func (r *AWSLogSourceResource) Configure(ctx context.Context, req resource.Confi
 	r.client = c
 }
 
-// keepPriorValue plans the prior value, null included, while the config has none.
+// logSourceKeepPriorValue plans the prior value, null included, while the config has none.
 // UseStateForUnknown skips a null prior value, and RequiresReplace would then replace.
-type keepPriorValue struct{}
+type logSourceKeepPriorValue struct{}
 
-func (keepPriorValue) Description(context.Context) string {
+func (logSourceKeepPriorValue) Description(context.Context) string {
 	return "Keeps the prior value when the config has none."
 }
 
-func (m keepPriorValue) MarkdownDescription(ctx context.Context) string { return m.Description(ctx) }
+func (m logSourceKeepPriorValue) MarkdownDescription(ctx context.Context) string {
+	return m.Description(ctx)
+}
 
-func (keepPriorValue) PlanModifyString(ctx context.Context, req planmodifier.StringRequest, resp *planmodifier.StringResponse) {
+func (logSourceKeepPriorValue) PlanModifyString(ctx context.Context, req planmodifier.StringRequest, resp *planmodifier.StringResponse) {
 	if req.State.Raw.IsNull() || !req.PlanValue.IsUnknown() || req.ConfigValue.IsUnknown() {
 		return
 	}
@@ -276,9 +279,9 @@ func (r *AWSLogSourceResource) ValidateConfig(ctx context.Context, req resource.
 	}
 	for _, f := range fields {
 		switch {
-		case f.value.IsNull() && contains(required, f.name):
+		case f.value.IsNull() && slices.Contains(required, f.name):
 			resp.Diagnostics.AddAttributeError(path.Root(f.name), "Missing attribute", fmt.Sprintf("Kind %s needs %s.", kind, f.name))
-		case !f.value.IsNull() && !contains(allowed, f.name):
+		case !f.value.IsNull() && !slices.Contains(allowed, f.name):
 			resp.Diagnostics.AddAttributeError(path.Root(f.name), "Attribute not used for this kind", fmt.Sprintf("Remove %s: kind %s does not use it.", f.name, kind))
 		}
 	}
@@ -286,7 +289,7 @@ func (r *AWSLogSourceResource) ValidateConfig(ctx context.Context, req resource.
 		return
 	}
 
-	read := valueOr(c.Read, "all")
+	read := logSourceValueOr(c.Read, "all")
 	if !c.Read.IsUnknown() && !c.Folders.IsUnknown() {
 		n := len(c.Folders.Elements())
 		switch {
@@ -294,16 +297,16 @@ func (r *AWSLogSourceResource) ValidateConfig(ctx context.Context, req resource.
 			resp.Diagnostics.AddAttributeError(path.Root("folders"), "Folders need read", `read = "all" takes no folders. Set read to "only" or "skip", or remove folders.`)
 		case read != "all" && n == 0:
 			resp.Diagnostics.AddAttributeError(path.Root("folders"), "Missing folders", fmt.Sprintf("read = %q needs one or more folders.", read))
-		case read == "only" && n > onlyFoldersLimit:
-			resp.Diagnostics.AddAttributeError(path.Root("folders"), "Too many folders", fmt.Sprintf(`read = "only" takes at most %d folders.`, onlyFoldersLimit))
-		case read == "skip" && n > skipFoldersLimit:
-			resp.Diagnostics.AddAttributeError(path.Root("folders"), "Too many folders", fmt.Sprintf(`read = "skip" takes at most %d folders.`, skipFoldersLimit))
+		case read == "only" && n > logSourceOnlyFoldersLimit:
+			resp.Diagnostics.AddAttributeError(path.Root("folders"), "Too many folders", fmt.Sprintf(`read = "only" takes at most %d folders.`, logSourceOnlyFoldersLimit))
+		case read == "skip" && n > logSourceSkipFoldersLimit:
+			resp.Diagnostics.AddAttributeError(path.Root("folders"), "Too many folders", fmt.Sprintf(`read = "skip" takes at most %d folders.`, logSourceSkipFoldersLimit))
 		}
 	}
 	if c.DeliveryMode.IsUnknown() {
 		return
 	}
-	switch mode := valueOr(c.DeliveryMode, "eventbridge"); mode {
+	switch mode := logSourceValueOr(c.DeliveryMode, "eventbridge"); mode {
 	case "sns", "controltower":
 		if c.TopicArn.IsNull() {
 			resp.Diagnostics.AddAttributeError(path.Root("topic_arn"), "Missing topic_arn", fmt.Sprintf("delivery_mode = %q needs topic_arn.", mode))
@@ -318,27 +321,18 @@ func (r *AWSLogSourceResource) ValidateConfig(ctx context.Context, req resource.
 	}
 }
 
-func contains(list []string, s string) bool {
-	for _, v := range list {
-		if v == s {
-			return true
-		}
-	}
-	return false
-}
-
-func valueOr(v types.String, fallback string) string {
+func logSourceValueOr(v types.String, fallback string) string {
 	if v.IsNull() {
 		return fallback
 	}
 	return v.ValueString()
 }
 
-// replacedKmsKey holds the prior kms_key_arn, bucket and account_id for the new object of a
+// logSourceReplacedKMSKey holds the prior kms_key_arn, bucket and account_id for the new object of a
 // replace, which Terraform plans with a null prior state and the first plan's private data.
-const replacedKmsKey = "replaced_kms_key_arn"
+const logSourceReplacedKMSKey = "replaced_kms_key_arn"
 
-type replacedSource struct {
+type logSourceReplaced struct {
 	KmsKeyArn *string `json:"kms_key_arn"`
 	Bucket    *string `json:"bucket"`
 	AccountID *string `json:"account_id"`
@@ -360,8 +354,8 @@ func (r *AWSLogSourceResource) ModifyPlan(ctx context.Context, req resource.Modi
 			return
 		}
 		if resp.Private != nil {
-			prior, _ := json.Marshal(replacedSource{state.KmsKeyArn.ValueStringPointer(), state.Bucket.ValueStringPointer(), state.AccountID.ValueStringPointer()})
-			resp.Diagnostics.Append(resp.Private.SetKey(ctx, replacedKmsKey, prior)...)
+			prior, _ := json.Marshal(logSourceReplaced{state.KmsKeyArn.ValueStringPointer(), state.Bucket.ValueStringPointer(), state.AccountID.ValueStringPointer()})
+			resp.Diagnostics.Append(resp.Private.SetKey(ctx, logSourceReplacedKMSKey, prior)...)
 		}
 		if !plan.RetryToken.Equal(state.RetryToken) {
 			if plan.Kind.ValueString() == "eks_org" && plan.OrganizationID.IsNull() {
@@ -377,12 +371,12 @@ func (r *AWSLogSourceResource) ModifyPlan(ctx context.Context, req resource.Modi
 
 	var configKey types.String
 	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("kms_key_arn"), &configKey)...)
-	raw, diags := req.Private.GetKey(ctx, replacedKmsKey)
+	raw, diags := req.Private.GetKey(ctx, logSourceReplacedKMSKey)
 	resp.Diagnostics.Append(diags...)
 	if resp.Diagnostics.HasError() || plan.Kind.IsUnknown() {
 		return
 	}
-	var prior *replacedSource
+	var prior *logSourceReplaced
 	if len(raw) > 0 {
 		if err := json.Unmarshal(raw, &prior); err != nil {
 			resp.Diagnostics.AddError("Error reading the prior kms_key_arn", err.Error())
@@ -415,14 +409,14 @@ func (r *AWSLogSourceResource) ModifyPlan(ctx context.Context, req resource.Modi
 			}
 		}
 		if facts != nil {
-			warnForeignKey(plan.KmsKeyArn, facts.AwsAccountID, &resp.Diagnostics)
+			logSourceWarnForeignKey(plan.KmsKeyArn, facts.AwsAccountID, &resp.Diagnostics)
 		}
 	}
 	resp.Diagnostics.Append(resp.Plan.Set(ctx, &plan)...)
 }
 
 // checkBucket reports the bucket facts. A failed call is a warning and returns nil facts.
-func (r *AWSLogSourceResource) checkBucket(ctx context.Context, plan AWSLogSourceResourceModel, diags *diag.Diagnostics) (*bucketFacts, bool) {
+func (r *AWSLogSourceResource) checkBucket(ctx context.Context, plan AWSLogSourceResourceModel, diags *diag.Diagnostics) (*logSourceBucketFacts, bool) {
 	bucket := plan.Bucket.ValueString()
 	facts, err := logSourceAPI{r.client}.checkBucket(ctx, plan.AccountID.ValueString(), bucket, false)
 	if err != nil {
@@ -465,8 +459,8 @@ func (r *AWSLogSourceResource) checkBucket(ctx context.Context, plan AWSLogSourc
 	return &facts, true
 }
 
-// warnForeignKey warns when the key is in another account than the bucket: Terraform cannot grant it.
-func warnForeignKey(key types.String, bucketAccount string, diags *diag.Diagnostics) {
+// logSourceWarnForeignKey warns when the key is in another account than the bucket: Terraform cannot grant it.
+func logSourceWarnForeignKey(key types.String, bucketAccount string, diags *diag.Diagnostics) {
 	if key.IsNull() || key.IsUnknown() || bucketAccount == "" {
 		return
 	}

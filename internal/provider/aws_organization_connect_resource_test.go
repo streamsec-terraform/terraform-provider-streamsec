@@ -83,6 +83,11 @@ func TestConnectWaitsForConnectedThenSaves(t *testing.T) {
 	if got := strings.Join(f.procedures(), ","); got != want {
 		t.Errorf("calls = %s, want %s", got, want)
 	}
+	for i, proc := range []string{"verify", "verify", "get"} {
+		if got := jsonOf(t, f.bodyOf(proc, i%2)); got != `{"id":"o1"}` {
+			t.Errorf("%s input = %s", proc, got)
+		}
+	}
 	if got := jsonOf(t, f.bodyOf("saveFolders", 0)); got != `{"id":"o1","ou_ids":["ou-a"]}` {
 		t.Errorf("saveFolders = %s", got)
 	}
@@ -205,6 +210,9 @@ func TestConnectExclusionsTickTheRest(t *testing.T) {
 	_, diags := doCreate(t, r, s, plan)
 	requireNoDiags(t, diags)
 
+	if got := jsonOf(t, f.bodyOf("accounts", 0)); got != `{"id":"o1","limit":100,"skip":0}` {
+		t.Errorf("accounts input = %s", got)
+	}
 	if got := jsonOf(t, f.bodyOf("saveSelection", 0)); got != `{"auto_onboard":true,"id":"o1","select_all":false,"ticked_account_ids":["111"],"unticked_account_ids":["222"]}` {
 		t.Errorf("saveSelection = %s", got)
 	}
@@ -436,4 +444,83 @@ func TestTimeoutMinutesMustBePositive(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestConnectWaitRetriesTransientErrors(t *testing.T) {
+	cases := []struct {
+		name      string
+		verify    []fakeResponse
+		get       []fakeResponse
+		wantErr   string
+		wantCalls int
+	}{
+		{"transient then success", []fakeResponse{trpcFail(503, "unavailable"), trpcOK(`{"_id":"o1","status":"CONNECTED"}`)},
+			[]fakeResponse{trpcFail(500, "boom"), trpcOK(`{"_id":"o1","root_id":"r-1"}`)}, "", 5},
+		{"three in a row", []fakeResponse{trpcFail(503, "unavailable")}, nil, "503", 3},
+		{"client error at once", []fakeResponse{trpcFail(403, "forbidden")}, nil, "403", 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			seq := connectedSeq()
+			seq["POST verify"] = tc.verify
+			if tc.get != nil {
+				seq["GET get"] = tc.get
+			}
+			f, c := newOrgFake(t, seq)
+			r := NewAWSOrganizationConnectResource()
+			s := configured(t, r, c)
+			_, diags := doCreate(t, r, s, connectPlan())
+			if tc.wantErr == "" {
+				requireNoDiags(t, diags)
+			} else {
+				requireError(t, diags, "o1", tc.wantErr)
+			}
+			waits := 0
+			for _, p := range f.procedures() {
+				if p == "POST verify" || p == "GET get" {
+					waits++
+				}
+			}
+			if waits != tc.wantCalls {
+				t.Errorf("wait calls = %d, want %d: %v", waits, tc.wantCalls, f.procedures())
+			}
+		})
+	}
+}
+
+func TestConnectUnknownAccountIDsWarn(t *testing.T) {
+	for _, field := range []string{"included", "excluded"} {
+		t.Run(field, func(t *testing.T) {
+			seq := connectedSeq()
+			accountsSeq(seq, 2)
+			_, c := newOrgFake(t, seq)
+			r := NewAWSOrganizationConnectResource()
+			s := configured(t, r, c)
+			plan := connectPlan()
+			if field == "included" {
+				plan.IncludedAccountIDs = strList("111", "333")
+			} else {
+				plan.ExcludedAccountIDs = strList("333", "222")
+			}
+			_, diags := doCreate(t, r, s, plan)
+			if diags.HasError() || len(diags.Warnings()) != 1 {
+				t.Fatalf("diagnostics: %s", diagsText(diags))
+			}
+			if text := diagsText(diags); !strings.Contains(text, "333") || strings.Contains(text, "222") || strings.Contains(text, "111") {
+				t.Errorf("warning text: %s", text)
+			}
+		})
+	}
+}
+
+func TestConnectUnknownAccountIDsNoWarningOnPartialList(t *testing.T) {
+	seq := connectedSeq()
+	seq["GET accounts"] = []fakeResponse{trpcOK(`{"results":[{"aws_account_id":"111"}],"total":300,"current":300}`), trpcOK(`{"results":[],"total":300,"current":300}`)}
+	_, c := newOrgFake(t, seq)
+	r := NewAWSOrganizationConnectResource()
+	s := configured(t, r, c)
+	plan := connectPlan()
+	plan.IncludedAccountIDs = strList("333")
+	_, diags := doCreate(t, r, s, plan)
+	requireNoDiags(t, diags)
 }

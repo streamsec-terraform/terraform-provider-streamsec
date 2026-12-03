@@ -49,6 +49,13 @@ func TestInstallAckWaitsForInstallDone(t *testing.T) {
 	if got := strings.Join(f.procedures(), ","); got != "POST verify,POST verify,GET get,POST sync,GET get" {
 		t.Errorf("calls = %s", got)
 	}
+	for _, proc := range []string{"verify", "get"} {
+		for i := 0; i < 2; i++ {
+			if got := jsonOf(t, f.bodyOf(proc, i)); got != `{"id":"o1"}` {
+				t.Errorf("%s input %d = %s", proc, i, got)
+			}
+		}
+	}
 }
 
 func TestInstallAckStackFailureErrors(t *testing.T) {
@@ -235,5 +242,53 @@ func TestInstallAckReadGoneRemovesState(t *testing.T) {
 	requireNoDiags(t, diags)
 	if !state.Raw.IsNull() {
 		t.Error("state not removed")
+	}
+}
+
+func TestInstallAckRetriesTransientErrors(t *testing.T) {
+	ok := map[string][]fakeResponse{
+		"POST verify": {trpcOK(doneRecord)},
+		"GET get":     {trpcOK(`{"_id":"o1","member_count":3}`)},
+		"POST sync":   {trpcOK(`{"started":false}`)},
+	}
+	cases := []struct {
+		name, key string
+		seq       []fakeResponse
+		wantErr   string
+		wantCalls int
+	}{
+		{"verify transient then success", "POST verify", []fakeResponse{trpcFail(502, "bad gateway"), trpcOK(doneRecord)}, "", 2},
+		{"verify three in a row", "POST verify", []fakeResponse{trpcFail(503, "unavailable")}, "503", 3},
+		{"verify client error at once", "POST verify", []fakeResponse{trpcFail(403, "forbidden")}, "403", 1},
+		{"get transient then success", "GET get", []fakeResponse{trpcFail(500, "boom"), trpcOK(`{"_id":"o1","member_count":3}`)}, "", 3},
+		{"get three in a row", "GET get", []fakeResponse{trpcFail(503, "unavailable")}, "503", 3},
+		{"get client error at once", "GET get", []fakeResponse{trpcFail(404, "not found")}, "404", 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			seq := map[string][]fakeResponse{}
+			for k, v := range ok {
+				seq[k] = v
+			}
+			seq[tc.key] = tc.seq
+			f, c := newOrgFake(t, seq)
+			r := NewAWSOrganizationInstallAckResource()
+			s := configured(t, r, c)
+			_, diags := doCreate(t, r, s, ackPlan())
+			if tc.wantErr == "" {
+				requireNoDiags(t, diags)
+			} else {
+				requireError(t, diags, "o1", tc.wantErr)
+			}
+			n := 0
+			for _, p := range f.procedures() {
+				if p == tc.key {
+					n++
+				}
+			}
+			if n != tc.wantCalls {
+				t.Errorf("%s calls = %d, want %d: %v", tc.key, n, tc.wantCalls, f.procedures())
+			}
+		})
 	}
 }

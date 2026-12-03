@@ -4,6 +4,7 @@ page_title: "streamsec_aws_log_source Resource - streamsec"
 subcategory: ""
 description: |-
   An AWS log source in Stream Security: an S3 bucket of logs, or EKS audit logs of one account or of OUs. Deploy the stack from stack_name, stack_region, template_url and parameters. Do not use create_before_destroy.
+  The collection token is in parameters (sensitive). Import is not supported.
 ---
 
 # streamsec_aws_log_source (Resource)
@@ -48,8 +49,8 @@ resource "aws_cloudformation_stack" "log_source" {
 - `eks_audit_files` (Boolean) The bucket holds EKS audit logs from Firehose. For `bucket`. Default `false`. Changing it replaces the resource.
 - `folders` (List of String) Folders for `read`: up to 10 for `only`, 100 for `skip`. For `bucket`. Changes in place.
 - `kms_key_arn` (String) KMS key ARN of the bucket files. For `bucket`. Not set: Stream finds it at plan. Changing it replaces the resource.
-- `ou_ids` (List of String) The root ID or OU IDs. For `eks_org`. Changing it replaces the resource.
 - `organization_id` (String) The Stream ID of a connected AWS organization. Optional, for `eks_org`. Changing it replaces the resource.
+- `ou_ids` (List of String) The root ID or OU IDs. For `eks_org`. Changing it replaces the resource.
 - `read` (String) `all`, `only` or `skip` the folders. For `bucket`. Default `all`. Changes in place.
 - `region` (String) The bucket region. For `bucket`. Changing it replaces the resource.
 - `regions` (List of String) The regions of the EKS clusters. For `eks_account` (changes in place) and `eks_org` (replaces).

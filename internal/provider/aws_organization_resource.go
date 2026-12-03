@@ -267,9 +267,10 @@ func (r *AWSOrganizationResource) Delete(ctx context.Context, req resource.Delet
 		resp.Diagnostics.AddError("Error deleting the AWS organization", err.Error())
 		return
 	}
+	var retry streamRetry
 	err := waitFor(ctx, 30*orgTimeoutUnit, orgPollInterval*2, func() (bool, error) {
 		orgs, err := api.list(ctx)
-		if err != nil {
+		if again, err := retry.check(err); again || err != nil {
 			return false, err
 		}
 		for _, o := range orgs {

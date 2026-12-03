@@ -8,8 +8,6 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/types"
 )
 
-const readStackKey = "GET /trpc/integrations.log_sources.readStack"
-
 func logSourceAckPlan() AWSLogSourceInstallAckResourceModel {
 	return AWSLogSourceInstallAckResourceModel{
 		ID:             types.StringUnknown(),
@@ -20,15 +18,15 @@ func logSourceAckPlan() AWSLogSourceInstallAckResourceModel {
 	}
 }
 
-func stackAnswer(state, stackState, status, extra string) string {
+func lsStackAnswer(state, stackState, status, extra string) string {
 	return `{"state":"` + state + `","stack":{"stack_state":"` + stackState + `","status":"` + status + `"` + extra + `}}`
 }
 
 func TestLogSourceInstallAckWaitsUntilInstalled(t *testing.T) {
-	f, c := newOrgFake(t, map[string][]fakeResponse{readStackKey: {
-		trpcOK(stackAnswer("found", "creating", "CREATE_IN_PROGRESS", "")),
-		trpcOK(stackAnswer("found", "creating", "CREATE_IN_PROGRESS", "")),
-		trpcOK(stackAnswer("found", "installed", "CREATE_COMPLETE", `,"instances":[{"region":"eu-west-1","state":"added"}]`)),
+	f, c := newOrgFake(t, map[string][]fakeResponse{lsReadStackKey: {
+		trpcOK(lsStackAnswer("found", "creating", "CREATE_IN_PROGRESS", "")),
+		trpcOK(lsStackAnswer("found", "creating", "CREATE_IN_PROGRESS", "")),
+		trpcOK(lsStackAnswer("found", "installed", "CREATE_COMPLETE", `,"instances":[{"region":"eu-west-1","state":"added"}]`)),
 	}})
 	r := NewAWSLogSourceInstallAckResource()
 	s := configured(t, r, c)
@@ -45,9 +43,9 @@ func TestLogSourceInstallAckWaitsUntilInstalled(t *testing.T) {
 }
 
 func TestLogSourceInstallAckWaitsForInstances(t *testing.T) {
-	f, c := newOrgFake(t, map[string][]fakeResponse{readStackKey: {
-		trpcOK(stackAnswer("found", "installed", "CREATE_COMPLETE", `,"instances":[{"region":"eu-west-1","state":"creating"}]`)),
-		trpcOK(stackAnswer("found", "installed", "CREATE_COMPLETE", `,"instances":[{"region":"eu-west-1","state":"added"}]`)),
+	f, c := newOrgFake(t, map[string][]fakeResponse{lsReadStackKey: {
+		trpcOK(lsStackAnswer("found", "installed", "CREATE_COMPLETE", `,"instances":[{"region":"eu-west-1","state":"creating"}]`)),
+		trpcOK(lsStackAnswer("found", "installed", "CREATE_COMPLETE", `,"instances":[{"region":"eu-west-1","state":"added"}]`)),
 	}})
 	r := NewAWSLogSourceInstallAckResource()
 	s := configured(t, r, c)
@@ -59,8 +57,8 @@ func TestLogSourceInstallAckWaitsForInstances(t *testing.T) {
 }
 
 func TestLogSourceInstallAckFailedStackErrors(t *testing.T) {
-	_, c := newOrgFake(t, map[string][]fakeResponse{readStackKey: {
-		trpcOK(stackAnswer("found", "failed", "ROLLBACK_COMPLETE", `,"failure":"the role already exists"`)),
+	_, c := newOrgFake(t, map[string][]fakeResponse{lsReadStackKey: {
+		trpcOK(lsStackAnswer("found", "failed", "ROLLBACK_COMPLETE", `,"failure":"the role already exists"`)),
 	}})
 	r := NewAWSLogSourceInstallAckResource()
 	s := configured(t, r, c)
@@ -69,8 +67,8 @@ func TestLogSourceInstallAckFailedStackErrors(t *testing.T) {
 }
 
 func TestLogSourceInstallAckFailedInstanceErrors(t *testing.T) {
-	_, c := newOrgFake(t, map[string][]fakeResponse{readStackKey: {
-		trpcOK(stackAnswer("found", "installed", "CREATE_COMPLETE",
+	_, c := newOrgFake(t, map[string][]fakeResponse{lsReadStackKey: {
+		trpcOK(lsStackAnswer("found", "installed", "CREATE_COMPLETE",
 			`,"instances":[{"region":"us-east-1","state":"added"},{"region":"eu-west-1","state":"failed","reason":"access_denied"}]`)),
 	}})
 	r := NewAWSLogSourceInstallAckResource()
@@ -80,7 +78,7 @@ func TestLogSourceInstallAckFailedInstanceErrors(t *testing.T) {
 }
 
 func TestLogSourceInstallAckUnknownIsWarningAfterGrace(t *testing.T) {
-	f, c := newOrgFake(t, map[string][]fakeResponse{readStackKey: {
+	f, c := newOrgFake(t, map[string][]fakeResponse{lsReadStackKey: {
 		trpcOK(`{"state":"unknown","stack":null}`),
 	}})
 	r := NewAWSLogSourceInstallAckResource()
@@ -103,10 +101,10 @@ func TestLogSourceInstallAckUnknownIsWarningAfterGrace(t *testing.T) {
 }
 
 func TestLogSourceInstallAckShortUnknownKeepsWaiting(t *testing.T) {
-	f, c := newOrgFake(t, map[string][]fakeResponse{readStackKey: {
+	f, c := newOrgFake(t, map[string][]fakeResponse{lsReadStackKey: {
 		trpcOK(`{"state":"unknown","stack":null}`),
 		trpcOK(`{"state":"unknown","stack":null}`),
-		trpcOK(stackAnswer("found", "installed", "CREATE_COMPLETE", `,"instances":[]`)),
+		trpcOK(lsStackAnswer("found", "installed", "CREATE_COMPLETE", `,"instances":[]`)),
 	}})
 	r := NewAWSLogSourceInstallAckResource()
 	s := configured(t, r, c)
@@ -121,10 +119,10 @@ func TestLogSourceInstallAckShortUnknownKeepsWaiting(t *testing.T) {
 
 func TestLogSourceInstallAckTransientErrors(t *testing.T) {
 	t.Run("retried", func(t *testing.T) {
-		f, c := newOrgFake(t, map[string][]fakeResponse{readStackKey: {
+		f, c := newOrgFake(t, map[string][]fakeResponse{lsReadStackKey: {
 			trpcFail(503, "unavailable"),
 			trpcFail(500, "boom"),
-			trpcOK(stackAnswer("found", "installed", "CREATE_COMPLETE", `,"instances":[]`)),
+			trpcOK(lsStackAnswer("found", "installed", "CREATE_COMPLETE", `,"instances":[]`)),
 		}})
 		r := NewAWSLogSourceInstallAckResource()
 		s := configured(t, r, c)
@@ -135,7 +133,7 @@ func TestLogSourceInstallAckTransientErrors(t *testing.T) {
 		}
 	})
 	t.Run("three in a row fail", func(t *testing.T) {
-		f, c := newOrgFake(t, map[string][]fakeResponse{readStackKey: {trpcFail(503, "unavailable")}})
+		f, c := newOrgFake(t, map[string][]fakeResponse{lsReadStackKey: {trpcFail(503, "unavailable")}})
 		r := NewAWSLogSourceInstallAckResource()
 		s := configured(t, r, c)
 		_, diags := doCreate(t, r, s, logSourceAckPlan())
@@ -145,7 +143,7 @@ func TestLogSourceInstallAckTransientErrors(t *testing.T) {
 		}
 	})
 	t.Run("client error fails at once", func(t *testing.T) {
-		f, c := newOrgFake(t, map[string][]fakeResponse{readStackKey: {trpcFail(404, "not found")}})
+		f, c := newOrgFake(t, map[string][]fakeResponse{lsReadStackKey: {trpcFail(404, "not found")}})
 		r := NewAWSLogSourceInstallAckResource()
 		s := configured(t, r, c)
 		_, diags := doCreate(t, r, s, logSourceAckPlan())
@@ -157,7 +155,7 @@ func TestLogSourceInstallAckTransientErrors(t *testing.T) {
 }
 
 func TestLogSourceInstallAckFoundInInventory(t *testing.T) {
-	f, c := newOrgFake(t, map[string][]fakeResponse{readStackKey: {
+	f, c := newOrgFake(t, map[string][]fakeResponse{lsReadStackKey: {
 		trpcOK(`{"state":"found","stack":null,"found_in":[{"aws_account_id":"123456789012","region":"us-east-1"}]}`),
 	}})
 	r := NewAWSLogSourceInstallAckResource()
@@ -174,9 +172,9 @@ func TestLogSourceInstallAckFoundInInventory(t *testing.T) {
 }
 
 func TestLogSourceInstallAckNullInstancesKeepsWaiting(t *testing.T) {
-	f, c := newOrgFake(t, map[string][]fakeResponse{readStackKey: {
-		trpcOK(stackAnswer("found", "installed", "CREATE_COMPLETE", `,"instances":null`)),
-		trpcOK(stackAnswer("found", "installed", "CREATE_COMPLETE", `,"instances":[{"region":"eu-west-1","state":"added"}]`)),
+	f, c := newOrgFake(t, map[string][]fakeResponse{lsReadStackKey: {
+		trpcOK(lsStackAnswer("found", "installed", "CREATE_COMPLETE", `,"instances":null`)),
+		trpcOK(lsStackAnswer("found", "installed", "CREATE_COMPLETE", `,"instances":[{"region":"eu-west-1","state":"added"}]`)),
 	}})
 	r := NewAWSLogSourceInstallAckResource()
 	s := configured(t, r, c)
@@ -188,8 +186,8 @@ func TestLogSourceInstallAckNullInstancesKeepsWaiting(t *testing.T) {
 }
 
 func TestLogSourceInstallAckTimeout(t *testing.T) {
-	_, c := newOrgFake(t, map[string][]fakeResponse{readStackKey: {
-		trpcOK(stackAnswer("found", "creating", "CREATE_IN_PROGRESS", "")),
+	_, c := newOrgFake(t, map[string][]fakeResponse{lsReadStackKey: {
+		trpcOK(lsStackAnswer("found", "creating", "CREATE_IN_PROGRESS", "")),
 	}})
 	r := NewAWSLogSourceInstallAckResource()
 	s := configured(t, r, c)
@@ -200,9 +198,9 @@ func TestLogSourceInstallAckTimeout(t *testing.T) {
 }
 
 func TestLogSourceInstallAckTriggersChangeWaitsAgain(t *testing.T) {
-	f, c := newOrgFake(t, map[string][]fakeResponse{readStackKey: {
-		trpcOK(stackAnswer("found", "creating", "UPDATE_IN_PROGRESS", "")),
-		trpcOK(stackAnswer("found", "installed", "UPDATE_COMPLETE", `,"instances":[]`)),
+	f, c := newOrgFake(t, map[string][]fakeResponse{lsReadStackKey: {
+		trpcOK(lsStackAnswer("found", "creating", "UPDATE_IN_PROGRESS", "")),
+		trpcOK(lsStackAnswer("found", "installed", "UPDATE_COMPLETE", `,"instances":[]`)),
 	}})
 	r := NewAWSLogSourceInstallAckResource()
 	s := configured(t, r, c)

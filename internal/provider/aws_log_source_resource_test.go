@@ -127,7 +127,7 @@ func runLogSourceModifyPlan(t *testing.T, seq map[string][]fakeResponse, plan AW
 	return got, resp.Diagnostics, f
 }
 
-func requireWarning(t *testing.T, diags diag.Diagnostics, want ...string) {
+func lsRequireWarning(t *testing.T, diags diag.Diagnostics, want ...string) {
 	t.Helper()
 	if diags.HasError() || len(diags.Warnings()) == 0 {
 		t.Fatalf("want only warnings, got: %s", diagsText(diags))
@@ -320,7 +320,7 @@ func TestLogSourceModifyPlanBucketCheck(t *testing.T) {
 				requireError(t, diags, tc.wantError...)
 				return
 			case tc.wantWarn != nil:
-				requireWarning(t, diags, tc.wantWarn...)
+				lsRequireWarning(t, diags, tc.wantWarn...)
 			default:
 				requireNoDiags(t, diags)
 			}
@@ -412,7 +412,7 @@ func lsReplacePlan(t *testing.T, c *client.Client, configAttrs map[string]tftype
 	t.Helper()
 	server, resp := protocolServer(t)
 	if c != nil {
-		server = providerserver.NewProtocol6(&fakeClientProvider{New("test")().(*StreamsecProvider), c})()
+		server = providerserver.NewProtocol6(&lsFakeClientProvider{New("test")().(*StreamsecProvider), c})()
 		resp, _ = server.GetProviderSchema(context.Background(), &tfprotov6.GetProviderSchemaRequest{})
 		pv := resp.Provider.ValueType()
 		cfg, err := tfprotov6.NewDynamicValue(pv, tftypes.NewValue(pv, nil))
@@ -817,13 +817,13 @@ func lsProtocolValues(t *testing.T, schema *tfprotov6.Schema, dv *tfprotov6.Dyna
 	return out
 }
 
-// fakeClientProvider is the provider with its Configure giving resources c.
-type fakeClientProvider struct {
+// lsFakeClientProvider is the provider with its Configure giving resources c.
+type lsFakeClientProvider struct {
 	*StreamsecProvider
 	c *client.Client
 }
 
-func (p *fakeClientProvider) Configure(ctx context.Context, req provider.ConfigureRequest, resp *provider.ConfigureResponse) {
+func (p *lsFakeClientProvider) Configure(ctx context.Context, req provider.ConfigureRequest, resp *provider.ConfigureResponse) {
 	resp.ResourceData = p.c
 	resp.DataSourceData = p.c
 }

@@ -37,7 +37,7 @@ type logSourceCreateAnswer struct {
 	Links  []logSourceLink `json:"links"`
 }
 
-type bucketFacts struct {
+type logSourceBucketFacts struct {
 	Region         *string `json:"region"`
 	AwsAccountID   string  `json:"aws_account_id"`
 	Listed         bool    `json:"listed"`
@@ -96,8 +96,8 @@ func (a logSourceAPI) remove(ctx context.Context, id string) error {
 	return a.c.TRPCMutation(ctx, logSourceProcedurePrefix+"remove", map[string]interface{}{"id": id}, nil)
 }
 
-func (a logSourceAPI) checkBucket(ctx context.Context, accountID, bucket string, eks bool) (bucketFacts, error) {
-	var out bucketFacts
+func (a logSourceAPI) checkBucket(ctx context.Context, accountID, bucket string, eks bool) (logSourceBucketFacts, error) {
+	var out logSourceBucketFacts
 	err := a.c.TRPCMutation(ctx, logSourceProcedurePrefix+"checkBucket", map[string]interface{}{
 		"account_id": accountID,
 		"bucket":     bucket,

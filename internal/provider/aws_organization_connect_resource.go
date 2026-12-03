@@ -81,7 +81,7 @@ func (r *AWSOrganizationConnectResource) Schema(ctx context.Context, req resourc
 				ElementType: types.StringType,
 			},
 			"realtime_regions": schema.ListAttribute{
-				Description: "Regions for real-time events. Not set: Stream default. Empty: off. Set back to null after a value: Stream keeps the last saved regions.",
+				Description: "Regions for real-time events. Not set: what Stream found, which can mean off. Empty: off. Set back to null after a value: Stream keeps the last saved regions.",
 				Optional:    true,
 				ElementType: types.StringType,
 			},
@@ -244,9 +244,10 @@ func (r *AWSOrganizationConnectResource) waitConnected(ctx context.Context, id s
 	var rootID string
 	var last orgRecord
 	var roleFailingSince time.Time
+	var retry streamRetry
 	err := waitFor(ctx, timeout, orgPollInterval, func() (bool, error) {
 		rec, err := api.verify(ctx, id)
-		if err != nil {
+		if again, err := retry.check(err); again || err != nil {
 			return false, err
 		}
 		last = rec
@@ -254,7 +255,7 @@ func (r *AWSOrganizationConnectResource) waitConnected(ctx context.Context, id s
 			rootID = rec.RootID
 			if rootID == "" {
 				got, err := api.get(ctx, id)
-				if err != nil {
+				if again, err := retry.check(err); again || err != nil {
 					return false, err
 				}
 				rootID = got.RootID
@@ -323,10 +324,14 @@ func (r *AWSOrganizationConnectResource) save(ctx context.Context, data *AWSOrga
 			return
 		}
 	}
-	ticked, unticked, selectAll, err := r.selection(ctx, id, included, excluded)
+	ticked, unticked, selectAll, unknown, err := r.selection(ctx, id, included, excluded)
 	if err != nil {
 		diags.AddError("Error choosing the accounts", err.Error())
 		return
+	}
+	if len(unknown) > 0 {
+		diags.AddWarning("Account IDs not in the organization",
+			fmt.Sprintf("organization %s does not list %s; Stream ignores them.", id, strings.Join(unknown, ", ")))
 	}
 	if rec, err = api.saveSelection(ctx, id, ticked, unticked, data.AutoOnboard.ValueBool(), selectAll); err != nil {
 		diags.AddError("Error saving the account selection", err.Error())
@@ -339,19 +344,22 @@ func (r *AWSOrganizationConnectResource) save(ctx context.Context, data *AWSOrga
 }
 
 // selection turns the include or exclude list into ticked and unticked accounts; no list selects all.
-func (r *AWSOrganizationConnectResource) selection(ctx context.Context, id string, included, excluded []string) (ticked, unticked []string, selectAll bool, err error) {
+// unknown lists the given IDs the organization does not have, only when every account was read.
+func (r *AWSOrganizationConnectResource) selection(ctx context.Context, id string, included, excluded []string) (ticked, unticked []string, selectAll bool, unknown []string, err error) {
 	if len(included) == 0 && len(excluded) == 0 {
-		return nil, nil, true, nil
+		return nil, nil, true, nil, nil
 	}
 	api := orgAPI{r.client}
 	var all []string
+	total := 0
 	for skip := 0; ; skip += accountsPageSize {
 		page, err := api.accounts(ctx, id, skip, accountsPageSize)
 		if err != nil {
-			return nil, nil, false, err
+			return nil, nil, false, nil, err
 		}
+		total = page.Total
 		if page.Current > maxSelectionAccounts {
-			return nil, nil, false, fmt.Errorf("the organization has %d accounts: included_account_ids and excluded_account_ids work up to %d accounts", page.Current, maxSelectionAccounts)
+			return nil, nil, false, nil, fmt.Errorf("the organization has %d accounts: included_account_ids and excluded_account_ids work up to %d accounts", page.Current, maxSelectionAccounts)
 		}
 		for _, a := range page.Results {
 			all = append(all, a.AWSAccountID)
@@ -366,6 +374,17 @@ func (r *AWSOrganizationConnectResource) selection(ctx context.Context, id strin
 	}
 	for _, a := range excluded {
 		listed[a] = true
+	}
+	if len(all) >= total {
+		known := map[string]bool{}
+		for _, a := range all {
+			known[a] = true
+		}
+		for _, a := range append(append([]string{}, included...), excluded...) {
+			if !known[a] {
+				unknown = append(unknown, a)
+			}
+		}
 	}
 	if len(included) > 0 {
 		ticked = included
@@ -382,7 +401,7 @@ func (r *AWSOrganizationConnectResource) selection(ctx context.Context, id strin
 			}
 		}
 	}
-	return ticked, unticked, false, nil
+	return ticked, unticked, false, unknown, nil
 }
 
 func (r *AWSOrganizationConnectResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
