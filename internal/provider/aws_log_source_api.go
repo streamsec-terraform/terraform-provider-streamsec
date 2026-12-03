@@ -39,6 +39,7 @@ type logSourceCreateAnswer struct {
 
 type bucketFacts struct {
 	Region         *string `json:"region"`
+	AwsAccountID   string  `json:"aws_account_id"`
 	Listed         bool    `json:"listed"`
 	ListedSourceID string  `json:"listed_source_id"`
 	Elsewhere      *struct {
@@ -146,6 +147,9 @@ func parseLogSourceLink(link string) (logSourceStackValues, error) {
 		}
 	}
 	var missing []string
+	if values.Region == "" {
+		missing = append(missing, "region")
+	}
 	if values.TemplateURL == "" {
 		missing = append(missing, "templateURL")
 	}

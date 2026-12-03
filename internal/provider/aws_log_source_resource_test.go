@@ -1,0 +1,744 @@
+package provider
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	"github.com/hashicorp/terraform-plugin-framework/attr"
+	"github.com/hashicorp/terraform-plugin-framework/diag"
+	"github.com/hashicorp/terraform-plugin-framework/resource"
+	"github.com/hashicorp/terraform-plugin-framework/types"
+	"github.com/hashicorp/terraform-plugin-go/tfprotov6"
+	"github.com/hashicorp/terraform-plugin-go/tftypes"
+)
+
+const (
+	lsStreamAccount = "64b7f9a1c2d3e4f5a6b7c8d9"
+	lsSourceID      = "0123456789abcdef01234567"
+	lsKey           = "arn:aws:kms:eu-west-1:123456789012:key/11111111-2222-3333-4444-555555555555"
+	lsOtherKey      = "arn:aws:kms:eu-west-1:999999999999:key/11111111-2222-3333-4444-555555555555"
+	lsTopic         = "arn:aws:sns:eu-west-1:123456789012:aws-controltower-AllConfigNotifications"
+	lsCreateKey     = "POST /trpc/integrations.log_sources.create"
+	lsRemoveKey     = "POST /trpc/integrations.log_sources.remove"
+	lsListKey       = "GET /trpc/integrations.log_sources.list"
+	lsCheckKey      = "POST /trpc/integrations.log_sources.checkBucket"
+	lsReadStackKey  = "GET /trpc/integrations.log_sources.readStack"
+)
+
+func lsCreated(links string) fakeResponse {
+	return trpcOK(`{"source":{"id":"` + lsSourceID + `","kind":"bucket","kms_key_arn":null,"stack":{"name":"StreamSecurity-Logs-abc123def456","aws_account_id":"123456789012","region":"eu-west-1"}},"links":` + links + `}`)
+}
+
+func lsLinks(link string) string {
+	return `[{"kind":"log_stack","stack_name":"StreamSecurity-Logs-abc123def456","aws_account_id":"123456789012","region":"eu-west-1","url":"` + link + `"}]`
+}
+
+func lsComputedUnknown(m *AWSLogSourceResourceModel) {
+	m.ID = types.StringUnknown()
+	m.StackName = types.StringUnknown()
+	m.StackRegion = types.StringUnknown()
+	m.StackAccountID = types.StringUnknown()
+	m.TemplateURL = types.StringUnknown()
+	m.Parameters = types.MapUnknown(types.StringType)
+}
+
+// lsPlan is a planned create: defaults applied, computed values unknown.
+func lsPlan(kind string) AWSLogSourceResourceModel {
+	m := AWSLogSourceResourceModel{
+		Kind:           types.StringValue(kind),
+		AccountID:      types.StringNull(),
+		OrganizationID: types.StringNull(),
+		OUIDs:          types.ListNull(types.StringType),
+		Regions:        types.ListNull(types.StringType),
+		Bucket:         types.StringNull(),
+		Region:         types.StringNull(),
+		Read:           types.StringValue("all"),
+		Folders:        types.ListNull(types.StringType),
+		KmsKeyArn:      types.StringUnknown(),
+		DeliveryMode:   types.StringValue("eventbridge"),
+		TopicArn:       types.StringNull(),
+		EksAuditFiles:  types.BoolValue(false),
+		RetryToken:     types.StringNull(),
+	}
+	lsComputedUnknown(&m)
+	switch kind {
+	case "bucket":
+		m.AccountID = types.StringValue(lsStreamAccount)
+		m.Bucket = types.StringValue("logs")
+		m.Region = types.StringValue("eu-west-1")
+	case "eks_account":
+		m.AccountID = types.StringValue(lsStreamAccount)
+		m.Regions = strList("us-east-1")
+	case "eks_org":
+		m.OUIDs = strList("ou-ab12-cdef5678")
+		m.Regions = strList("us-east-1")
+	}
+	return m
+}
+
+// lsConfigOf is the config behind a plan: computed values null.
+func lsConfigOf(plan AWSLogSourceResourceModel) AWSLogSourceResourceModel {
+	c := plan
+	for _, v := range []*types.String{&c.ID, &c.StackName, &c.StackRegion, &c.StackAccountID, &c.TemplateURL} {
+		*v = types.StringNull()
+	}
+	if c.KmsKeyArn.IsUnknown() {
+		c.KmsKeyArn = types.StringNull()
+	}
+	c.Parameters = types.MapNull(types.StringType)
+	return c
+}
+
+func lsState(kind string) AWSLogSourceResourceModel {
+	m := lsPlan(kind)
+	m.ID = types.StringValue(lsSourceID)
+	m.KmsKeyArn = types.StringNull()
+	if kind == "bucket" {
+		m.KmsKeyArn = types.StringValue(lsKey)
+	}
+	m.StackName = types.StringValue("StreamSecurity-Logs-abc123def456")
+	m.StackRegion = types.StringValue("eu-west-1")
+	m.StackAccountID = types.StringValue("123456789012")
+	m.TemplateURL = types.StringValue("https://b.s3.amazonaws.com/log-stack.yaml")
+	m.Parameters = types.MapValueMust(types.StringType, map[string]attr.Value{"SourceId": types.StringValue(lsSourceID)})
+	return m
+}
+
+func runLogSourceModifyPlan(t *testing.T, seq map[string][]fakeResponse, plan AWSLogSourceResourceModel, prior *AWSLogSourceResourceModel) (AWSLogSourceResourceModel, diag.Diagnostics, *orgFake) {
+	t.Helper()
+	f, c := newOrgFake(t, seq)
+	r := NewAWSLogSourceResource()
+	s := configured(t, r, c)
+	req := resource.ModifyPlanRequest{Config: configOf(t, s, lsConfigOf(plan)), Plan: planOf(t, s, plan), State: nullState(s)}
+	if prior != nil {
+		req.State = stateOf(t, s, *prior)
+	}
+	resp := &resource.ModifyPlanResponse{Plan: planOf(t, s, plan)}
+	r.(resource.ResourceWithModifyPlan).ModifyPlan(context.Background(), req, resp)
+	var got AWSLogSourceResourceModel
+	if !resp.Diagnostics.HasError() {
+		requireNoDiags(t, resp.Plan.Get(context.Background(), &got))
+	}
+	return got, resp.Diagnostics, f
+}
+
+func requireWarning(t *testing.T, diags diag.Diagnostics, want ...string) {
+	t.Helper()
+	if diags.HasError() || len(diags.Warnings()) == 0 {
+		t.Fatalf("want only warnings, got: %s", diagsText(diags))
+	}
+	text := diagsText(diags.Warnings())
+	for _, w := range want {
+		if !strings.Contains(text, w) {
+			t.Errorf("warning %q does not mention %q", text, w)
+		}
+	}
+}
+
+func TestLogSourceCreateBucket(t *testing.T) {
+	cases := []struct {
+		name  string
+		edit  func(*AWSLogSourceResourceModel)
+		check func(t *testing.T, body map[string]interface{})
+	}{
+		{"eventbridge", func(m *AWSLogSourceResourceModel) { m.KmsKeyArn = types.StringValue(lsKey) }, func(t *testing.T, body map[string]interface{}) {
+			want := `{"account_id":"` + lsStreamAccount + `","bucket":"logs","delivery_mode":"eventbridge","eks_audit_files":false,"kind":"bucket","kms_key_arn":"` + lsKey + `","read":{"folders":[],"mode":"all"},"region":"eu-west-1"}`
+			if got := jsonOf(t, body); got != want {
+				t.Errorf("body = %s\nwant   %s", got, want)
+			}
+		}},
+		{"controltower", func(m *AWSLogSourceResourceModel) {
+			m.DeliveryMode = types.StringValue("controltower")
+			m.TopicArn = types.StringValue(lsTopic)
+			m.KmsKeyArn = types.StringNull()
+		}, func(t *testing.T, body map[string]interface{}) {
+			if _, ok := body["delivery_mode"]; ok {
+				t.Errorf("delivery_mode sent: %v", body)
+			}
+			if _, ok := body["kms_key_arn"]; ok {
+				t.Errorf("null kms_key_arn sent: %v", body)
+			}
+			if body["control_tower_topic_arn"] != lsTopic || body["sns_topic_arn"] != nil {
+				t.Errorf("body = %v", body)
+			}
+		}},
+		{"sns with folders", func(m *AWSLogSourceResourceModel) {
+			m.DeliveryMode = types.StringValue("sns")
+			m.TopicArn = types.StringValue(lsTopic)
+			m.Read = types.StringValue("skip")
+			m.Folders = strList("tmp/")
+			m.KmsKeyArn = types.StringNull()
+		}, func(t *testing.T, body map[string]interface{}) {
+			if body["delivery_mode"] != "sns" || body["sns_topic_arn"] != lsTopic || body["control_tower_topic_arn"] != nil {
+				t.Errorf("body = %v", body)
+			}
+			if got := jsonOf(t, body["read"]); got != `{"folders":["tmp/"],"mode":"skip"}` {
+				t.Errorf("read = %s", got)
+			}
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f, c := newOrgFake(t, map[string][]fakeResponse{lsCreateKey: {lsCreated(lsLinks(testLogSourceLink))}})
+			r := NewAWSLogSourceResource()
+			s := configured(t, r, c)
+			plan := lsPlan("bucket")
+			tc.edit(&plan)
+
+			state, diags := doCreate(t, r, s, plan)
+			requireNoDiags(t, diags)
+
+			tc.check(t, f.bodyOf("create", 0))
+			var got AWSLogSourceResourceModel
+			getState(t, state, &got)
+			if got.ID.ValueString() != lsSourceID || got.StackName.ValueString() != "StreamSecurity-Logs-abc123def456" ||
+				got.StackRegion.ValueString() != "eu-west-1" || got.StackAccountID.ValueString() != "123456789012" ||
+				got.TemplateURL.ValueString() != "https://b.s3.amazonaws.com/log-stack.yaml" {
+				t.Errorf("state = %+v", got)
+			}
+			params := got.Parameters.Elements()
+			if params["SourceId"] != types.StringValue(lsSourceID) || params["CollectionToken"] != types.StringValue("tok") {
+				t.Errorf("parameters = %v", params)
+			}
+			if !got.KmsKeyArn.Equal(plan.KmsKeyArn) {
+				t.Errorf("kms_key_arn = %v, want %v", got.KmsKeyArn, plan.KmsKeyArn)
+			}
+		})
+	}
+}
+
+func TestLogSourceCreateEksBodies(t *testing.T) {
+	cases := map[string]string{
+		"eks_account": `{"account_id":"` + lsStreamAccount + `","kind":"eks_account","regions":["us-east-1"]}`,
+		"eks_org":     `{"kind":"eks_org","ou_ids":["ou-ab12-cdef5678"],"regions":["us-east-1"]}`,
+	}
+	for kind, want := range cases {
+		t.Run(kind, func(t *testing.T) {
+			f, c := newOrgFake(t, map[string][]fakeResponse{lsCreateKey: {lsCreated(lsLinks(testLogSourceLink))}})
+			r := NewAWSLogSourceResource()
+			s := configured(t, r, c)
+			plan := lsPlan(kind)
+			plan.KmsKeyArn = types.StringNull()
+			_, diags := doCreate(t, r, s, plan)
+			requireNoDiags(t, diags)
+			if got := jsonOf(t, f.bodyOf("create", 0)); got != want {
+				t.Errorf("body = %s\nwant   %s", got, want)
+			}
+		})
+	}
+}
+
+func TestLogSourceCreateNoLinkRemovesSource(t *testing.T) {
+	for name, links := range map[string]string{
+		"no link":        `[]`,
+		"no link region": lsLinks(strings.Replace(testLogSourceLink, "?region=eu-west-1", "", 1)),
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, c := newOrgFake(t, map[string][]fakeResponse{
+				lsCreateKey: {lsCreated(links)},
+				lsRemoveKey: {trpcOK(`{"id":"` + lsSourceID + `","removed":"deleted","stack":null}`)},
+			})
+			r := NewAWSLogSourceResource()
+			s := configured(t, r, c)
+			_, diags := doCreate(t, r, s, lsPlan("bucket"))
+			if name == "no link" {
+				requireError(t, diags, "no stack link")
+			} else {
+				requireError(t, diags, "region")
+			}
+			if strings.Contains(diagsText(diags), "tok") {
+				t.Errorf("error shows the token: %s", diagsText(diags))
+			}
+			if got := strings.Join(f.procedures(), ","); got != lsCreateKey+","+lsRemoveKey {
+				t.Errorf("calls = %s", got)
+			}
+			if got := f.bodyOf("remove", 0)["id"]; got != lsSourceID {
+				t.Errorf("remove id = %v", got)
+			}
+		})
+	}
+
+	t.Run("refused", func(t *testing.T) {
+		f, c := newOrgFake(t, map[string][]fakeResponse{lsCreateKey: {trpcFail(412, "Bucket logs is in another region")}})
+		r := NewAWSLogSourceResource()
+		s := configured(t, r, c)
+		_, diags := doCreate(t, r, s, lsPlan("bucket"))
+		requireError(t, diags, "Bucket logs is in another region")
+		if got := strings.Join(f.procedures(), ","); got != lsCreateKey {
+			t.Errorf("calls = %s", got)
+		}
+	})
+}
+
+func TestLogSourceModifyPlanBucketCheck(t *testing.T) {
+	cases := []struct {
+		name      string
+		facts     fakeResponse
+		edit      func(*AWSLogSourceResourceModel)
+		wantError []string
+		wantWarn  []string
+		wantKms   types.String
+	}{
+		{name: "listed", facts: trpcOK(`{"listed":true,"listed_source_id":"5f00000000000000000000aa"}`), wantError: []string{"5f00000000000000000000aa"}},
+		{name: "elsewhere", facts: trpcOK(`{"elsewhere":{"account_id":"6500000000000000000000bb","aws_account_id":"222233334444","name":"Prod logs"}}`),
+			wantError: []string{"Prod logs", "222233334444"}},
+		{name: "role_failed", facts: trpcOK(`{"role_failed":true}`), wantError: []string{"role"}},
+		{name: "unsupported_region", facts: trpcOK(`{"region":"me-central-1","unsupported_region":true}`), wantError: []string{"me-central-1"}},
+		{name: "earlier_reader", facts: trpcOK(`{"region":"eu-west-1","aws_account_id":"123456789012","earlier_reader":{"kind":"lambda","name":"old-collector"}}`),
+			wantWarn: []string{"old-collector", "twice"}, wantKms: types.StringNull()},
+		{name: "control tower with eventbridge", facts: trpcOK(`{"region":"eu-west-1","aws_account_id":"123456789012","control_tower":{"topic_arn":"` + lsTopic + `"}}`),
+			wantWarn: []string{lsTopic, "controltower"}, wantKms: types.StringNull()},
+		{name: "kms from the check", facts: trpcOK(`{"region":"eu-west-1","aws_account_id":"123456789012","kms_key_arn":"` + lsKey + `","kms_from":"bucket"}`),
+			wantKms: types.StringValue(lsKey)},
+		{name: "kms in config wins", facts: trpcOK(`{"region":"eu-west-1","aws_account_id":"123456789012","kms_key_arn":"` + lsOtherKey + `","kms_from":"bucket"}`),
+			edit: func(m *AWSLogSourceResourceModel) { m.KmsKeyArn = types.StringValue(lsKey) }, wantKms: types.StringValue(lsKey)},
+		{name: "key in another account", facts: trpcOK(`{"region":"eu-west-1","aws_account_id":"123456789012","kms_key_arn":"` + lsOtherKey + `","kms_from":"trail"}`),
+			wantWarn: []string{"999999999999", "kms_key_policy_statement"}, wantKms: types.StringValue(lsOtherKey)},
+		{name: "check refused", facts: trpcFail(403, "Forbidden"), wantWarn: []string{"kms_key_arn"}, wantKms: types.StringNull()},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			plan := lsPlan("bucket")
+			if tc.edit != nil {
+				tc.edit(&plan)
+			}
+			got, diags, f := runLogSourceModifyPlan(t, map[string][]fakeResponse{lsCheckKey: {tc.facts}}, plan, nil)
+			if want := `{"account_id":"` + lsStreamAccount + `","bucket":"logs","eks":false}`; jsonOf(t, f.bodyOf("checkBucket", 0)) != want {
+				t.Errorf("checkBucket body = %s", jsonOf(t, f.bodyOf("checkBucket", 0)))
+			}
+			switch {
+			case tc.wantError != nil:
+				requireError(t, diags, tc.wantError...)
+				return
+			case tc.wantWarn != nil:
+				requireWarning(t, diags, tc.wantWarn...)
+			default:
+				requireNoDiags(t, diags)
+			}
+			if !got.KmsKeyArn.Equal(tc.wantKms) {
+				t.Errorf("planned kms_key_arn = %v, want %v", got.KmsKeyArn, tc.wantKms)
+			}
+		})
+	}
+}
+
+func TestLogSourceModifyPlanCreateWithoutCheck(t *testing.T) {
+	t.Run("eks kind plans a null key", func(t *testing.T) {
+		got, diags, f := runLogSourceModifyPlan(t, nil, lsPlan("eks_account"), nil)
+		requireNoDiags(t, diags)
+		if !got.KmsKeyArn.IsNull() || len(f.procedures()) != 0 {
+			t.Errorf("kms_key_arn = %v, calls = %v", got.KmsKeyArn, f.procedures())
+		}
+	})
+	t.Run("unknown bucket waits for apply", func(t *testing.T) {
+		plan := lsPlan("bucket")
+		plan.Bucket = types.StringUnknown()
+		got, diags, f := runLogSourceModifyPlan(t, nil, plan, nil)
+		requireNoDiags(t, diags)
+		if !got.KmsKeyArn.IsUnknown() || len(f.procedures()) != 0 {
+			t.Errorf("kms_key_arn = %v, calls = %v", got.KmsKeyArn, f.procedures())
+		}
+	})
+}
+
+func TestLogSourceModifyPlanSkipsCheckOnUpdateAndReplace(t *testing.T) {
+	t.Run("update", func(t *testing.T) {
+		prior := lsState("bucket")
+		plan := prior
+		plan.Read = types.StringValue("skip")
+		plan.Folders = strList("tmp/")
+		got, diags, f := runLogSourceModifyPlan(t, nil, plan, &prior)
+		requireNoDiags(t, diags)
+		if len(f.procedures()) != 0 {
+			t.Errorf("calls = %v", f.procedures())
+		}
+		if !got.TemplateURL.Equal(prior.TemplateURL) || !got.KmsKeyArn.Equal(prior.KmsKeyArn) {
+			t.Errorf("plan = %+v", got)
+		}
+	})
+
+	// Through the provider server, as Terraform plans a replace: once with the prior state,
+	// then for the new object with a null prior state and the first plan's private data.
+	t.Run("replace", func(t *testing.T) {
+		server, resp := protocolServer(t)
+		schema := resp.ResourceSchemas["streamsec_aws_log_source"]
+		prior := lsProtocolState()
+		config := lsProtocolAttrs(map[string]tftypes.Value{
+			"kind": str("bucket"), "account_id": str(lsStreamAccount), "bucket": str("logs"), "region": str("eu-west-1"),
+			"eks_audit_files": tftypes.NewValue(tftypes.Bool, true),
+		})
+		proposed := lsProtocolAttrs(nil)
+		for k, v := range prior {
+			proposed[k] = v
+		}
+		proposed["eks_audit_files"] = tftypes.NewValue(tftypes.Bool, true)
+		first, err := server.PlanResourceChange(context.Background(), &tfprotov6.PlanResourceChangeRequest{
+			TypeName:         "streamsec_aws_log_source",
+			PriorState:       objectValue(t, schema, prior),
+			ProposedNewState: objectValue(t, schema, proposed),
+			Config:           objectValue(t, schema, config),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		requireNoProtocolErrors(t, first.Diagnostics)
+		if len(first.RequiresReplace) != 1 || !first.RequiresReplace[0].Equal(tftypes.NewAttributePath().WithAttributeName("eks_audit_files")) {
+			t.Fatalf("RequiresReplace = %v", first.RequiresReplace)
+		}
+
+		createProposed := lsProtocolAttrs(nil)
+		for k, v := range config {
+			createProposed[k] = v
+		}
+		second, err := server.PlanResourceChange(context.Background(), &tfprotov6.PlanResourceChangeRequest{
+			TypeName:         "streamsec_aws_log_source",
+			PriorState:       lsNullObject(t, schema),
+			ProposedNewState: objectValue(t, schema, createProposed),
+			Config:           objectValue(t, schema, config),
+			PriorPrivate:     first.PlannedPrivate,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		requireNoProtocolErrors(t, second.Diagnostics)
+		planned := lsProtocolValues(t, schema, second.PlannedState)
+		if !planned["kms_key_arn"].Equal(str(lsKey)) {
+			t.Errorf("planned kms_key_arn = %v, want the prior value", planned["kms_key_arn"])
+		}
+		if planned["id"].IsKnown() {
+			t.Errorf("planned id = %v, want unknown for the new object", planned["id"])
+		}
+	})
+}
+
+func TestLogSourceRetryTokenUpdate(t *testing.T) {
+	t.Run("plan", func(t *testing.T) {
+		prior := lsState("eks_account")
+		plan := prior
+		plan.RetryToken = types.StringValue("1")
+		got, diags, _ := runLogSourceModifyPlan(t, nil, plan, &prior)
+		requireNoDiags(t, diags)
+		if !got.TemplateURL.IsUnknown() || !got.StackName.Equal(prior.StackName) {
+			t.Errorf("plan = %+v", got)
+		}
+	})
+
+	found := func(latest string) fakeResponse {
+		return trpcOK(`{"state":"found","stack":{"stack_state":"failed","status":"UPDATE_ROLLBACK_COMPLETE","failure":null,"latest":` + latest + `,"instances":[]}}`)
+	}
+	cases := []struct {
+		name      string
+		answer    fakeResponse
+		wantError string
+	}{
+		{"newest template", found(`{"version":"4","template_url":"https://b.s3.amazonaws.com/eks-audit-v4.yaml"}`), ""},
+		{"no latest", found(`null`), "no newer template"},
+		{"stack not found", trpcOK(`{"state":"none","stack":null}`), "stack"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f, c := newOrgFake(t, map[string][]fakeResponse{lsReadStackKey: {tc.answer}})
+			r := NewAWSLogSourceResource()
+			s := configured(t, r, c)
+			prior := lsState("eks_account")
+			plan := prior
+			plan.RetryToken = types.StringValue("1")
+			plan.TemplateURL = types.StringUnknown()
+
+			state, diags := doUpdate(t, r, s, prior, plan)
+
+			if got := strings.Join(f.procedures(), ","); got != lsReadStackKey {
+				t.Errorf("calls = %s", got)
+			}
+			if tc.wantError != "" {
+				requireError(t, diags, tc.wantError)
+				return
+			}
+			requireNoDiags(t, diags)
+			var got AWSLogSourceResourceModel
+			getState(t, state, &got)
+			if got.TemplateURL.ValueString() != "https://b.s3.amazonaws.com/eks-audit-v4.yaml" || got.RetryToken.ValueString() != "1" {
+				t.Errorf("state = %+v", got)
+			}
+		})
+	}
+}
+
+func TestLogSourceReadAndDelete(t *testing.T) {
+	t.Run("read keeps a listed source", func(t *testing.T) {
+		_, c := newOrgFake(t, map[string][]fakeResponse{lsListKey: {trpcOK(`[{"id":"` + lsSourceID + `","kind":"bucket","kms_key_arn":null,"stack":null}]`)}})
+		r := NewAWSLogSourceResource()
+		s := configured(t, r, c)
+		prior := lsState("bucket")
+		state, diags := doRead(t, r, s, prior)
+		requireNoDiags(t, diags)
+		var got AWSLogSourceResourceModel
+		getState(t, state, &got)
+		if !got.KmsKeyArn.Equal(prior.KmsKeyArn) || !got.Read.Equal(prior.Read) || got.ID.ValueString() != lsSourceID {
+			t.Errorf("state = %+v", got)
+		}
+	})
+	t.Run("read removes a missing source", func(t *testing.T) {
+		_, c := newOrgFake(t, map[string][]fakeResponse{lsListKey: {trpcOK(`[{"id":"5f00000000000000000000aa","kind":"bucket","kms_key_arn":null,"stack":null}]`)}})
+		r := NewAWSLogSourceResource()
+		s := configured(t, r, c)
+		state, diags := doRead(t, r, s, lsState("bucket"))
+		requireNoDiags(t, diags)
+		if !state.Raw.IsNull() {
+			t.Error("state still set for a source not listed")
+		}
+	})
+	t.Run("delete", func(t *testing.T) {
+		f, c := newOrgFake(t, map[string][]fakeResponse{lsRemoveKey: {trpcOK(`{"id":"` + lsSourceID + `","removed":"deleted","stack":null}`)}})
+		r := NewAWSLogSourceResource()
+		s := configured(t, r, c)
+		requireNoDiags(t, doDelete(t, r, s, lsState("bucket")))
+		if got := jsonOf(t, f.bodyOf("remove", 0)); got != `{"id":"`+lsSourceID+`"}` {
+			t.Errorf("remove body = %s", got)
+		}
+	})
+	t.Run("delete of a removed source", func(t *testing.T) {
+		_, c := newOrgFake(t, map[string][]fakeResponse{lsRemoveKey: {trpcFail(404, "Log source not found")}})
+		r := NewAWSLogSourceResource()
+		s := configured(t, r, c)
+		requireNoDiags(t, doDelete(t, r, s, lsState("bucket")))
+	})
+	t.Run("delete failure", func(t *testing.T) {
+		_, c := newOrgFake(t, map[string][]fakeResponse{lsRemoveKey: {trpcFail(500, "boom")}})
+		r := NewAWSLogSourceResource()
+		s := configured(t, r, c)
+		requireError(t, doDelete(t, r, s, lsState("bucket")), "boom")
+	})
+}
+
+func lsRegionsPlan(t *testing.T, kind string) []*tftypes.AttributePath {
+	t.Helper()
+	server, resp := protocolServer(t)
+	schema := resp.ResourceSchemas["streamsec_aws_log_source"]
+	prior := lsProtocolState()
+	prior["kind"] = str(kind)
+	prior["bucket"], prior["region"], prior["kms_key_arn"] = nullStr, nullStr, nullStr
+	prior["regions"] = lsStrList("us-east-1")
+	if kind == "eks_org" {
+		prior["account_id"] = nullStr
+		prior["ou_ids"] = lsStrList("ou-ab12-cdef5678")
+	}
+	next := lsProtocolAttrs(nil)
+	for k, v := range prior {
+		next[k] = v
+	}
+	next["regions"] = lsStrList("us-east-1", "eu-west-1")
+	config := lsProtocolAttrs(map[string]tftypes.Value{
+		"kind": next["kind"], "account_id": next["account_id"], "ou_ids": next["ou_ids"], "regions": next["regions"],
+	})
+	out, err := server.PlanResourceChange(context.Background(), &tfprotov6.PlanResourceChangeRequest{
+		TypeName:         "streamsec_aws_log_source",
+		PriorState:       objectValue(t, schema, prior),
+		ProposedNewState: objectValue(t, schema, next),
+		Config:           objectValue(t, schema, config),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireNoProtocolErrors(t, out.Diagnostics)
+	return out.RequiresReplace
+}
+
+func TestLogSourceEksOrgRegionsReplace(t *testing.T) {
+	got := lsRegionsPlan(t, "eks_org")
+	if len(got) != 1 || !got[0].Equal(tftypes.NewAttributePath().WithAttributeName("regions")) {
+		t.Errorf("RequiresReplace = %v, want [regions]", got)
+	}
+}
+
+func TestLogSourceEksAccountRegionsInPlace(t *testing.T) {
+	if got := lsRegionsPlan(t, "eks_account"); len(got) != 0 {
+		t.Errorf("RequiresReplace = %v, want an update in place", got)
+	}
+
+	f, c := newOrgFake(t, nil)
+	r := NewAWSLogSourceResource()
+	s := configured(t, r, c)
+	prior := lsState("eks_account")
+	plan := prior
+	plan.Regions = strList("us-east-1", "eu-west-1")
+	state, diags := doUpdate(t, r, s, prior, plan)
+	requireNoDiags(t, diags)
+	if len(f.procedures()) != 0 {
+		t.Errorf("calls = %v", f.procedures())
+	}
+	var got AWSLogSourceResourceModel
+	getState(t, state, &got)
+	if strings.Join(listStrings(t, got.Regions), ",") != "us-east-1,eu-west-1" || !got.TemplateURL.Equal(prior.TemplateURL) {
+		t.Errorf("state = %+v", got)
+	}
+}
+
+func TestLogSourceValidateConfig(t *testing.T) {
+	server, resp := protocolServer(t)
+	schema := resp.ResourceSchemas["streamsec_aws_log_source"]
+	for _, a := range schema.Block.Attributes {
+		if a.Name == "parameters" && !a.Sensitive {
+			t.Error("parameters is not sensitive")
+		}
+	}
+
+	bucket := func(over map[string]tftypes.Value) map[string]tftypes.Value {
+		attrs := map[string]tftypes.Value{"kind": str("bucket"), "account_id": str(lsStreamAccount), "bucket": str("logs"), "region": str("eu-west-1")}
+		for k, v := range over {
+			attrs[k] = v
+		}
+		return lsProtocolAttrs(attrs)
+	}
+	eksAccount := func(over map[string]tftypes.Value) map[string]tftypes.Value {
+		attrs := map[string]tftypes.Value{"kind": str("eks_account"), "account_id": str(lsStreamAccount), "regions": lsStrList("us-east-1")}
+		for k, v := range over {
+			attrs[k] = v
+		}
+		return lsProtocolAttrs(attrs)
+	}
+	eksOrg := func(over map[string]tftypes.Value) map[string]tftypes.Value {
+		attrs := map[string]tftypes.Value{"kind": str("eks_org"), "ou_ids": lsStrList("r-ab12"), "regions": lsStrList("us-east-1")}
+		for k, v := range over {
+			attrs[k] = v
+		}
+		return lsProtocolAttrs(attrs)
+	}
+	many := func(n int) tftypes.Value {
+		folders := make([]string, n)
+		for i := range folders {
+			folders[i] = "f" + itoa(i) + "/"
+		}
+		return lsStrList(folders...)
+	}
+
+	cases := []struct {
+		name      string
+		attrs     map[string]tftypes.Value
+		wantError string
+	}{
+		{"bucket ok", bucket(nil), ""},
+		{"eks_account ok", eksAccount(nil), ""},
+		{"eks_org ok", eksOrg(map[string]tftypes.Value{"organization_id": str(lsStreamAccount)}), ""},
+		{"kind unknown value", bucket(map[string]tftypes.Value{"kind": str("log_group")}), "kind"},
+		{"bucket needs bucket", bucket(map[string]tftypes.Value{"bucket": nullStr}), "bucket"},
+		{"bucket needs region", bucket(map[string]tftypes.Value{"region": nullStr}), "region"},
+		{"bucket needs account_id", bucket(map[string]tftypes.Value{"account_id": nullStr}), "account_id"},
+		{"bucket refuses regions", bucket(map[string]tftypes.Value{"regions": lsStrList("us-east-1")}), "regions"},
+		{"bucket refuses ou_ids", bucket(map[string]tftypes.Value{"ou_ids": lsStrList("r-ab12")}), "ou_ids"},
+		{"bucket refuses organization_id", bucket(map[string]tftypes.Value{"organization_id": str(lsStreamAccount)}), "organization_id"},
+		{"eks_account refuses bucket", eksAccount(map[string]tftypes.Value{"bucket": str("logs")}), "bucket"},
+		{"eks_account refuses read", eksAccount(map[string]tftypes.Value{"read": str("all")}), "read"},
+		{"eks_account refuses kms_key_arn", eksAccount(map[string]tftypes.Value{"kms_key_arn": str(lsKey)}), "kms_key_arn"},
+		{"eks_account needs regions", eksAccount(map[string]tftypes.Value{"regions": lsNullList}), "regions"},
+		{"eks_org refuses account_id", eksOrg(map[string]tftypes.Value{"account_id": str(lsStreamAccount)}), "account_id"},
+		{"eks_org refuses eks_audit_files", eksOrg(map[string]tftypes.Value{"eks_audit_files": tftypes.NewValue(tftypes.Bool, true)}), "eks_audit_files"},
+		{"eks_org needs ou_ids", eksOrg(map[string]tftypes.Value{"ou_ids": lsNullList}), "ou_ids"},
+		{"bad ou id", eksOrg(map[string]tftypes.Value{"ou_ids": lsStrList("Security")}), "ou_ids"},
+		{"bad account id", bucket(map[string]tftypes.Value{"account_id": str("123456789012")}), "account_id"},
+		{"bad bucket name", bucket(map[string]tftypes.Value{"bucket": str("Logs_Bucket")}), "bucket"},
+		{"kms alias refused", bucket(map[string]tftypes.Value{"kms_key_arn": str("arn:aws:kms:eu-west-1:123456789012:alias/logs")}), "kms_key_arn"},
+		{"bad topic", bucket(map[string]tftypes.Value{"delivery_mode": str("sns"), "topic_arn": str("my-topic")}), "topic_arn"},
+		{"read all with folders", bucket(map[string]tftypes.Value{"folders": lsStrList("a/")}), "folders"},
+		{"read only without folders", bucket(map[string]tftypes.Value{"read": str("only")}), "folders"},
+		{"only takes 10", bucket(map[string]tftypes.Value{"read": str("only"), "folders": many(10)}), ""},
+		{"only over 10", bucket(map[string]tftypes.Value{"read": str("only"), "folders": many(11)}), "folders"},
+		{"skip takes 100", bucket(map[string]tftypes.Value{"read": str("skip"), "folders": many(100)}), ""},
+		{"skip over 100", bucket(map[string]tftypes.Value{"read": str("skip"), "folders": many(101)}), "folders"},
+		{"sns needs topic_arn", bucket(map[string]tftypes.Value{"delivery_mode": str("sns")}), "topic_arn"},
+		{"controltower needs topic_arn", bucket(map[string]tftypes.Value{"delivery_mode": str("controltower")}), "topic_arn"},
+		{"controltower reads all", bucket(map[string]tftypes.Value{"delivery_mode": str("controltower"), "topic_arn": str(lsTopic), "read": str("skip"), "folders": lsStrList("a/")}), "read"},
+		{"sns ok", bucket(map[string]tftypes.Value{"delivery_mode": str("sns"), "topic_arn": str(lsTopic)}), ""},
+		{"eventbridge refuses topic_arn", bucket(map[string]tftypes.Value{"topic_arn": str(lsTopic)}), "topic_arn"},
+		{"sqs refuses topic_arn", bucket(map[string]tftypes.Value{"delivery_mode": str("sqs"), "topic_arn": str(lsTopic)}), "topic_arn"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			out, err := server.ValidateResourceConfig(context.Background(), &tfprotov6.ValidateResourceConfigRequest{
+				TypeName: "streamsec_aws_log_source",
+				Config:   objectValue(t, schema, tc.attrs),
+			})
+			if err != nil {
+				t.Fatalf("ValidateResourceConfig: %s", err)
+			}
+			errs := protocolErrors(out.Diagnostics)
+			if tc.wantError == "" {
+				if errs != "" {
+					t.Fatalf("unexpected errors: %s", errs)
+				}
+				return
+			}
+			var onAttr bool
+			for _, d := range out.Diagnostics {
+				if d.Severity == tfprotov6.DiagnosticSeverityError && d.Attribute != nil && len(d.Attribute.Steps()) > 0 &&
+					d.Attribute.Steps()[0] == tftypes.AttributeName(tc.wantError) {
+					onAttr = true
+				}
+			}
+			if !onAttr {
+				t.Fatalf("want an error on %s, got: %q", tc.wantError, errs)
+			}
+		})
+	}
+}
+
+var lsListType = tftypes.List{ElementType: tftypes.String}
+var lsNullList = tftypes.NewValue(lsListType, nil)
+
+func lsStrList(values ...string) tftypes.Value {
+	elements := make([]tftypes.Value, len(values))
+	for i, v := range values {
+		elements[i] = str(v)
+	}
+	return tftypes.NewValue(lsListType, elements)
+}
+
+// lsProtocolAttrs is every attribute null, then over.
+func lsProtocolAttrs(over map[string]tftypes.Value) map[string]tftypes.Value {
+	attrs := map[string]tftypes.Value{
+		"id": nullStr, "kind": nullStr, "account_id": nullStr, "organization_id": nullStr, "ou_ids": lsNullList,
+		"regions": lsNullList, "bucket": nullStr, "region": nullStr, "read": nullStr, "folders": lsNullList,
+		"kms_key_arn": nullStr, "delivery_mode": nullStr, "topic_arn": nullStr,
+		"eks_audit_files": tftypes.NewValue(tftypes.Bool, nil), "retry_token": nullStr, "stack_name": nullStr,
+		"stack_region": nullStr, "stack_account_id": nullStr, "template_url": nullStr,
+		"parameters": tftypes.NewValue(tftypes.Map{ElementType: tftypes.String}, nil),
+	}
+	for k, v := range over {
+		attrs[k] = v
+	}
+	return attrs
+}
+
+func lsProtocolState() map[string]tftypes.Value {
+	return lsProtocolAttrs(map[string]tftypes.Value{
+		"id": str(lsSourceID), "kind": str("bucket"), "account_id": str(lsStreamAccount), "bucket": str("logs"),
+		"region": str("eu-west-1"), "read": str("all"), "kms_key_arn": str(lsKey), "delivery_mode": str("eventbridge"),
+		"eks_audit_files": tftypes.NewValue(tftypes.Bool, false), "stack_name": str("StreamSecurity-Logs-abc123def456"),
+		"stack_region": str("eu-west-1"), "stack_account_id": str("123456789012"),
+		"template_url": str("https://b.s3.amazonaws.com/log-stack.yaml"),
+		"parameters":   tftypes.NewValue(tftypes.Map{ElementType: tftypes.String}, map[string]tftypes.Value{"SourceId": str(lsSourceID)}),
+	})
+}
+
+func lsNullObject(t *testing.T, schema *tfprotov6.Schema) *tfprotov6.DynamicValue {
+	t.Helper()
+	dv, err := tfprotov6.NewDynamicValue(schema.ValueType(), tftypes.NewValue(schema.ValueType(), nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &dv
+}
+
+func lsProtocolValues(t *testing.T, schema *tfprotov6.Schema, dv *tfprotov6.DynamicValue) map[string]tftypes.Value {
+	t.Helper()
+	v, err := dv.Unmarshal(schema.ValueType())
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := map[string]tftypes.Value{}
+	if err := v.As(&out); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}

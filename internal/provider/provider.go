@@ -216,6 +216,7 @@ func (p *StreamsecProvider) Resources(ctx context.Context) []func() resource.Res
 		NewAWSOrganizationResource,
 		NewAWSOrganizationConnectResource,
 		NewAWSOrganizationInstallAckResource,
+		NewAWSLogSourceResource,
 		NewAWSKubernetesClusterResource,
 		NewAWSAccountAckResource,
 		NewAWSRealTimeEventsAckResource,

@@ -49,6 +49,10 @@ func TestParseLogSourceLinkErrorsHideToken(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "stackName") {
 		t.Errorf("error should name stackName: %v", err)
 	}
+	_, err = parseLogSourceLink(strings.Replace(testLogSourceLink, "?region=eu-west-1", "", 1))
+	if err == nil || !strings.Contains(err.Error(), "region") || strings.Contains(err.Error(), "tok") {
+		t.Errorf("error should name region without the token: %v", err)
+	}
 }
 
 func TestLogSourceAPICalls(t *testing.T) {
