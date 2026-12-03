@@ -358,6 +358,11 @@ func (r *AWSLogSourceResource) ModifyPlan(ctx context.Context, req resource.Modi
 			resp.Diagnostics.Append(resp.Private.SetKey(ctx, replacedKmsKey, prior)...)
 		}
 		if !plan.RetryToken.Equal(state.RetryToken) {
+			if plan.Kind.ValueString() == "eks_org" && plan.OrganizationID.IsNull() {
+				resp.Diagnostics.AddAttributeError(path.Root("retry_token"), "No template updates without organization_id",
+					"Stream cannot read this StackSet, so it cannot give a newer template. Set organization_id (the connected organization) to get template updates.")
+				return
+			}
 			plan.TemplateURL = types.StringUnknown()
 			resp.Diagnostics.Append(resp.Plan.Set(ctx, &plan)...)
 		}
@@ -372,6 +377,8 @@ func (r *AWSLogSourceResource) ModifyPlan(ctx context.Context, req resource.Modi
 		return
 	}
 	switch {
+	case plan.Kind.ValueString() != "bucket":
+		plan.KmsKeyArn = types.StringNull()
 	case len(prior) > 0:
 		// The new object of a replace: no check, as the old source still holds the bucket.
 		var key *string
@@ -382,8 +389,6 @@ func (r *AWSLogSourceResource) ModifyPlan(ctx context.Context, req resource.Modi
 		if configKey.IsNull() {
 			plan.KmsKeyArn = types.StringPointerValue(key)
 		}
-	case plan.Kind.ValueString() != "bucket":
-		plan.KmsKeyArn = types.StringNull()
 	case plan.Bucket.IsUnknown() || plan.AccountID.IsUnknown():
 		return
 	default:
@@ -392,21 +397,30 @@ func (r *AWSLogSourceResource) ModifyPlan(ctx context.Context, req resource.Modi
 			return
 		}
 		if configKey.IsNull() {
-			plan.KmsKeyArn = types.StringPointerValue(facts.KmsKeyArn)
+			plan.KmsKeyArn = types.StringNull()
+			if facts != nil {
+				plan.KmsKeyArn = types.StringPointerValue(facts.KmsKeyArn)
+			}
+			if facts != nil && facts.Region == nil {
+				resp.Diagnostics.AddWarning("Bucket not read",
+					fmt.Sprintf("Stream could not read bucket %s, so it could not find a KMS key. If the bucket uses a customer managed KMS key, set kms_key_arn.", plan.Bucket.ValueString()))
+			}
 		}
-		warnForeignKey(plan.KmsKeyArn, facts.AwsAccountID, &resp.Diagnostics)
+		if facts != nil {
+			warnForeignKey(plan.KmsKeyArn, facts.AwsAccountID, &resp.Diagnostics)
+		}
 	}
 	resp.Diagnostics.Append(resp.Plan.Set(ctx, &plan)...)
 }
 
-// checkBucket reports the bucket facts. A failed call is a warning and returns no facts.
-func (r *AWSLogSourceResource) checkBucket(ctx context.Context, plan AWSLogSourceResourceModel, diags *diag.Diagnostics) (bucketFacts, bool) {
+// checkBucket reports the bucket facts. A failed call is a warning and returns nil facts.
+func (r *AWSLogSourceResource) checkBucket(ctx context.Context, plan AWSLogSourceResourceModel, diags *diag.Diagnostics) (*bucketFacts, bool) {
 	bucket := plan.Bucket.ValueString()
 	facts, err := logSourceAPI{r.client}.checkBucket(ctx, plan.AccountID.ValueString(), bucket, false)
 	if err != nil {
 		diags.AddWarning("Bucket check failed",
 			fmt.Sprintf("Stream could not check bucket %s: %s. If the bucket uses a customer managed KMS key, set kms_key_arn.", bucket, err))
-		return bucketFacts{}, true
+		return nil, true
 	}
 	switch {
 	case facts.Listed && facts.ListedSourceID != "":
@@ -430,7 +444,7 @@ func (r *AWSLogSourceResource) checkBucket(ctx context.Context, plan AWSLogSourc
 			fmt.Sprintf("Bucket %s is in %s, where Stream has no log source stack. Use a bucket in a supported region.", bucket, region))
 	}
 	if diags.HasError() {
-		return facts, false
+		return nil, false
 	}
 	if e := facts.EarlierReader; e != nil {
 		diags.AddWarning("Bucket read by an earlier collector",
@@ -440,7 +454,7 @@ func (r *AWSLogSourceResource) checkBucket(ctx context.Context, plan AWSLogSourc
 		diags.AddWarning("Control Tower trail found",
 			fmt.Sprintf(`A Control Tower trail writes to bucket %s with topic %s. Set delivery_mode = "controltower" and topic_arn to that topic.`, bucket, ct.TopicArn))
 	}
-	return facts, true
+	return &facts, true
 }
 
 // warnForeignKey warns when the key is in another account than the bucket: Terraform cannot grant it.

@@ -296,6 +296,10 @@ func TestLogSourceModifyPlanBucketCheck(t *testing.T) {
 		{name: "key in another account", facts: trpcOK(`{"region":"eu-west-1","aws_account_id":"123456789012","kms_key_arn":"` + lsOtherKey + `","kms_from":"trail"}`),
 			wantWarn: []string{"999999999999", "kms_key_policy_statement"}, wantKms: types.StringValue(lsOtherKey)},
 		{name: "check refused", facts: trpcFail(403, "Forbidden"), wantWarn: []string{"kms_key_arn"}, wantKms: types.StringNull()},
+		{name: "bucket not read", facts: trpcOK(`{"region":null,"aws_account_id":"123456789012","unknown":["location"]}`),
+			wantWarn: []string{"could not read bucket logs", "kms_key_arn"}, wantKms: types.StringNull()},
+		{name: "bucket not read with kms in config", facts: trpcOK(`{"region":null,"aws_account_id":"123456789012"}`),
+			edit: func(m *AWSLogSourceResourceModel) { m.KmsKeyArn = types.StringValue(lsKey) }, wantKms: types.StringValue(lsKey)},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -358,51 +362,11 @@ func TestLogSourceModifyPlanSkipsCheckOnUpdateAndReplace(t *testing.T) {
 		}
 	})
 
-	// Through the provider server, as Terraform plans a replace: once with the prior state,
-	// then for the new object with a null prior state and the first plan's private data.
-	t.Run("replace", func(t *testing.T) {
-		server, resp := protocolServer(t)
-		schema := resp.ResourceSchemas["streamsec_aws_log_source"]
-		prior := lsProtocolState()
-		config := lsProtocolAttrs(map[string]tftypes.Value{
+	t.Run("replace keeps the key", func(t *testing.T) {
+		planned := lsReplacePlan(t, map[string]tftypes.Value{
 			"kind": str("bucket"), "account_id": str(lsStreamAccount), "bucket": str("logs"), "region": str("eu-west-1"),
 			"eks_audit_files": tftypes.NewValue(tftypes.Bool, true),
-		})
-		proposed := lsProtocolAttrs(nil)
-		for k, v := range prior {
-			proposed[k] = v
-		}
-		proposed["eks_audit_files"] = tftypes.NewValue(tftypes.Bool, true)
-		first, err := server.PlanResourceChange(context.Background(), &tfprotov6.PlanResourceChangeRequest{
-			TypeName:         "streamsec_aws_log_source",
-			PriorState:       objectValue(t, schema, prior),
-			ProposedNewState: objectValue(t, schema, proposed),
-			Config:           objectValue(t, schema, config),
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		requireNoProtocolErrors(t, first.Diagnostics)
-		if len(first.RequiresReplace) != 1 || !first.RequiresReplace[0].Equal(tftypes.NewAttributePath().WithAttributeName("eks_audit_files")) {
-			t.Fatalf("RequiresReplace = %v", first.RequiresReplace)
-		}
-
-		createProposed := lsProtocolAttrs(nil)
-		for k, v := range config {
-			createProposed[k] = v
-		}
-		second, err := server.PlanResourceChange(context.Background(), &tfprotov6.PlanResourceChangeRequest{
-			TypeName:         "streamsec_aws_log_source",
-			PriorState:       lsNullObject(t, schema),
-			ProposedNewState: objectValue(t, schema, createProposed),
-			Config:           objectValue(t, schema, config),
-			PriorPrivate:     first.PlannedPrivate,
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		requireNoProtocolErrors(t, second.Diagnostics)
-		planned := lsProtocolValues(t, schema, second.PlannedState)
+		}, "eks_audit_files")
 		if !planned["kms_key_arn"].Equal(str(lsKey)) {
 			t.Errorf("planned kms_key_arn = %v, want the prior value", planned["kms_key_arn"])
 		}
@@ -410,6 +374,65 @@ func TestLogSourceModifyPlanSkipsCheckOnUpdateAndReplace(t *testing.T) {
 			t.Errorf("planned id = %v, want unknown for the new object", planned["id"])
 		}
 	})
+	t.Run("replace to an eks kind drops the key", func(t *testing.T) {
+		planned := lsReplacePlan(t, map[string]tftypes.Value{
+			"kind": str("eks_account"), "account_id": str(lsStreamAccount), "regions": lsStrList("us-east-1"),
+		}, "kind")
+		if !planned["kms_key_arn"].Equal(nullStr) {
+			t.Errorf("planned kms_key_arn = %v, want null", planned["kms_key_arn"])
+		}
+	})
+}
+
+// lsReplacePlan plans a replace of lsProtocolState through the provider server, as Terraform
+// does: once with the prior state, then for the new object with a null prior state and the
+// first plan's private data. It returns the second planned state.
+func lsReplacePlan(t *testing.T, configAttrs map[string]tftypes.Value, wantReplace string) map[string]tftypes.Value {
+	t.Helper()
+	server, resp := protocolServer(t)
+	schema := resp.ResourceSchemas["streamsec_aws_log_source"]
+	prior := lsProtocolState()
+	config := lsProtocolAttrs(configAttrs)
+	// Terraform's proposed value: config, with prior values for computed attributes the config leaves null.
+	proposed := lsProtocolAttrs(nil)
+	for k, v := range config {
+		proposed[k] = v
+	}
+	for _, k := range []string{"id", "read", "kms_key_arn", "delivery_mode", "eks_audit_files", "stack_name", "stack_region", "stack_account_id", "template_url", "parameters"} {
+		if config[k].IsNull() {
+			proposed[k] = prior[k]
+		}
+	}
+	first, err := server.PlanResourceChange(context.Background(), &tfprotov6.PlanResourceChangeRequest{
+		TypeName:         "streamsec_aws_log_source",
+		PriorState:       objectValue(t, schema, prior),
+		ProposedNewState: objectValue(t, schema, proposed),
+		Config:           objectValue(t, schema, config),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireNoProtocolErrors(t, first.Diagnostics)
+	var replaced bool
+	for _, p := range first.RequiresReplace {
+		replaced = replaced || p.Equal(tftypes.NewAttributePath().WithAttributeName(wantReplace))
+	}
+	if !replaced {
+		t.Fatalf("RequiresReplace = %v, want %s", first.RequiresReplace, wantReplace)
+	}
+
+	second, err := server.PlanResourceChange(context.Background(), &tfprotov6.PlanResourceChangeRequest{
+		TypeName:         "streamsec_aws_log_source",
+		PriorState:       lsNullObject(t, schema),
+		ProposedNewState: objectValue(t, schema, config),
+		Config:           objectValue(t, schema, config),
+		PriorPrivate:     first.PlannedPrivate,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireNoProtocolErrors(t, second.Diagnostics)
+	return lsProtocolValues(t, schema, second.PlannedState)
 }
 
 func TestLogSourceRetryTokenUpdate(t *testing.T) {
@@ -421,6 +444,22 @@ func TestLogSourceRetryTokenUpdate(t *testing.T) {
 		requireNoDiags(t, diags)
 		if !got.TemplateURL.IsUnknown() || !got.StackName.Equal(prior.StackName) {
 			t.Errorf("plan = %+v", got)
+		}
+	})
+
+	t.Run("eks_org without organization_id", func(t *testing.T) {
+		prior := lsState("eks_org")
+		plan := prior
+		plan.RetryToken = types.StringValue("1")
+		_, diags, _ := runLogSourceModifyPlan(t, nil, plan, &prior)
+		requireError(t, diags, "organization_id")
+
+		prior.OrganizationID = types.StringValue(lsStreamAccount)
+		plan.OrganizationID = prior.OrganizationID
+		got, diags, _ := runLogSourceModifyPlan(t, nil, plan, &prior)
+		requireNoDiags(t, diags)
+		if !got.TemplateURL.IsUnknown() {
+			t.Errorf("template_url = %v, want unknown", got.TemplateURL)
 		}
 	})
 
