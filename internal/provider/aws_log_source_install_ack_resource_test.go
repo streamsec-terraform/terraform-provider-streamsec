@@ -79,8 +79,8 @@ func TestLogSourceInstallAckFailedInstanceErrors(t *testing.T) {
 	requireError(t, diags, "eu-west-1", "access_denied")
 }
 
-func TestLogSourceInstallAckUnknownIsWarning(t *testing.T) {
-	_, c := newOrgFake(t, map[string][]fakeResponse{readStackKey: {
+func TestLogSourceInstallAckUnknownIsWarningAfterGrace(t *testing.T) {
+	f, c := newOrgFake(t, map[string][]fakeResponse{readStackKey: {
 		trpcOK(`{"state":"unknown","stack":null}`),
 	}})
 	r := NewAWSLogSourceInstallAckResource()
@@ -89,13 +89,101 @@ func TestLogSourceInstallAckUnknownIsWarning(t *testing.T) {
 	if diags.HasError() || len(diags.Warnings()) != 1 {
 		t.Fatalf("diagnostics: %s", diagsText(diags))
 	}
-	if !strings.Contains(diagsText(diags), "organization_id") {
-		t.Errorf("warning text: %s", diagsText(diags))
+	if text := diagsText(diags); !strings.Contains(text, "not checked") || strings.Contains(text, "eks_org") {
+		t.Errorf("warning text: %s", text)
+	}
+	if n := len(f.procedures()); n != 3 {
+		t.Errorf("calls = %d, want 3", n)
 	}
 	var got AWSLogSourceInstallAckResourceModel
 	getState(t, state, &got)
-	if got.ID.ValueString() != "ls1" || got.StackStatus.IsUnknown() {
+	if got.ID.ValueString() != "ls1" || got.StackStatus.ValueString() != "unknown" {
 		t.Errorf("state = %+v", got)
+	}
+}
+
+func TestLogSourceInstallAckShortUnknownKeepsWaiting(t *testing.T) {
+	f, c := newOrgFake(t, map[string][]fakeResponse{readStackKey: {
+		trpcOK(`{"state":"unknown","stack":null}`),
+		trpcOK(`{"state":"unknown","stack":null}`),
+		trpcOK(stackAnswer("found", "installed", "CREATE_COMPLETE", `,"instances":[]`)),
+	}})
+	r := NewAWSLogSourceInstallAckResource()
+	s := configured(t, r, c)
+	state, diags := doCreate(t, r, s, logSourceAckPlan())
+	requireNoDiags(t, diags)
+	var got AWSLogSourceInstallAckResourceModel
+	getState(t, state, &got)
+	if got.StackStatus.ValueString() != "CREATE_COMPLETE" || len(f.procedures()) != 3 {
+		t.Errorf("state = %+v, calls = %d", got, len(f.procedures()))
+	}
+}
+
+func TestLogSourceInstallAckTransientErrors(t *testing.T) {
+	t.Run("retried", func(t *testing.T) {
+		f, c := newOrgFake(t, map[string][]fakeResponse{readStackKey: {
+			trpcFail(503, "unavailable"),
+			trpcFail(500, "boom"),
+			trpcOK(stackAnswer("found", "installed", "CREATE_COMPLETE", `,"instances":[]`)),
+		}})
+		r := NewAWSLogSourceInstallAckResource()
+		s := configured(t, r, c)
+		_, diags := doCreate(t, r, s, logSourceAckPlan())
+		requireNoDiags(t, diags)
+		if n := len(f.procedures()); n != 3 {
+			t.Errorf("calls = %d", n)
+		}
+	})
+	t.Run("three in a row fail", func(t *testing.T) {
+		f, c := newOrgFake(t, map[string][]fakeResponse{readStackKey: {trpcFail(503, "unavailable")}})
+		r := NewAWSLogSourceInstallAckResource()
+		s := configured(t, r, c)
+		_, diags := doCreate(t, r, s, logSourceAckPlan())
+		requireError(t, diags, "ls1", "503")
+		if n := len(f.procedures()); n != 3 {
+			t.Errorf("calls = %d, want 3", n)
+		}
+	})
+	t.Run("client error fails at once", func(t *testing.T) {
+		f, c := newOrgFake(t, map[string][]fakeResponse{readStackKey: {trpcFail(404, "not found")}})
+		r := NewAWSLogSourceInstallAckResource()
+		s := configured(t, r, c)
+		_, diags := doCreate(t, r, s, logSourceAckPlan())
+		requireError(t, diags, "ls1", "404")
+		if n := len(f.procedures()); n != 1 {
+			t.Errorf("calls = %d, want 1", n)
+		}
+	})
+}
+
+func TestLogSourceInstallAckFoundInInventory(t *testing.T) {
+	f, c := newOrgFake(t, map[string][]fakeResponse{readStackKey: {
+		trpcOK(`{"state":"found","stack":null,"found_in":[{"aws_account_id":"123456789012","region":"us-east-1"}]}`),
+	}})
+	r := NewAWSLogSourceInstallAckResource()
+	s := configured(t, r, c)
+	state, diags := doCreate(t, r, s, logSourceAckPlan())
+	if diags.HasError() || len(diags.Warnings()) != 1 || !strings.Contains(diagsText(diags), "StackSet") {
+		t.Fatalf("diagnostics: %s", diagsText(diags))
+	}
+	var got AWSLogSourceInstallAckResourceModel
+	getState(t, state, &got)
+	if got.StackStatus.ValueString() != "found_in_inventory" || len(f.procedures()) != 1 {
+		t.Errorf("state = %+v, calls = %d", got, len(f.procedures()))
+	}
+}
+
+func TestLogSourceInstallAckNullInstancesKeepsWaiting(t *testing.T) {
+	f, c := newOrgFake(t, map[string][]fakeResponse{readStackKey: {
+		trpcOK(stackAnswer("found", "installed", "CREATE_COMPLETE", `,"instances":null`)),
+		trpcOK(stackAnswer("found", "installed", "CREATE_COMPLETE", `,"instances":[{"region":"eu-west-1","state":"added"}]`)),
+	}})
+	r := NewAWSLogSourceInstallAckResource()
+	s := configured(t, r, c)
+	_, diags := doCreate(t, r, s, logSourceAckPlan())
+	requireNoDiags(t, diags)
+	if n := len(f.procedures()); n != 2 {
+		t.Errorf("calls = %d, want 2", n)
 	}
 }
 
@@ -114,7 +202,7 @@ func TestLogSourceInstallAckTimeout(t *testing.T) {
 func TestLogSourceInstallAckTriggersChangeWaitsAgain(t *testing.T) {
 	f, c := newOrgFake(t, map[string][]fakeResponse{readStackKey: {
 		trpcOK(stackAnswer("found", "creating", "UPDATE_IN_PROGRESS", "")),
-		trpcOK(stackAnswer("found", "installed", "UPDATE_COMPLETE", "")),
+		trpcOK(stackAnswer("found", "installed", "UPDATE_COMPLETE", `,"instances":[]`)),
 	}})
 	r := NewAWSLogSourceInstallAckResource()
 	s := configured(t, r, c)

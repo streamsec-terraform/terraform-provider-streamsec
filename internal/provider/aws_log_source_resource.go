@@ -334,9 +334,15 @@ func valueOr(v types.String, fallback string) string {
 	return v.ValueString()
 }
 
-// replacedKmsKey holds the prior kms_key_arn for the new object of a replace,
-// which Terraform plans with a null prior state and the first plan's private data.
+// replacedKmsKey holds the prior kms_key_arn, bucket and account_id for the new object of a
+// replace, which Terraform plans with a null prior state and the first plan's private data.
 const replacedKmsKey = "replaced_kms_key_arn"
+
+type replacedSource struct {
+	KmsKeyArn *string `json:"kms_key_arn"`
+	Bucket    *string `json:"bucket"`
+	AccountID *string `json:"account_id"`
+}
 
 func (r *AWSLogSourceResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
 	if req.Plan.Raw.IsNull() {
@@ -354,7 +360,7 @@ func (r *AWSLogSourceResource) ModifyPlan(ctx context.Context, req resource.Modi
 			return
 		}
 		if resp.Private != nil {
-			prior, _ := json.Marshal(state.KmsKeyArn.ValueStringPointer())
+			prior, _ := json.Marshal(replacedSource{state.KmsKeyArn.ValueStringPointer(), state.Bucket.ValueStringPointer(), state.AccountID.ValueStringPointer()})
 			resp.Diagnostics.Append(resp.Private.SetKey(ctx, replacedKmsKey, prior)...)
 		}
 		if !plan.RetryToken.Equal(state.RetryToken) {
@@ -371,23 +377,25 @@ func (r *AWSLogSourceResource) ModifyPlan(ctx context.Context, req resource.Modi
 
 	var configKey types.String
 	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("kms_key_arn"), &configKey)...)
-	prior, diags := req.Private.GetKey(ctx, replacedKmsKey)
+	raw, diags := req.Private.GetKey(ctx, replacedKmsKey)
 	resp.Diagnostics.Append(diags...)
 	if resp.Diagnostics.HasError() || plan.Kind.IsUnknown() {
 		return
 	}
-	switch {
-	case plan.Kind.ValueString() != "bucket":
-		plan.KmsKeyArn = types.StringNull()
-	case len(prior) > 0:
-		// The new object of a replace: no check, as the old source still holds the bucket.
-		var key *string
-		if err := json.Unmarshal(prior, &key); err != nil {
+	var prior *replacedSource
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &prior); err != nil {
 			resp.Diagnostics.AddError("Error reading the prior kms_key_arn", err.Error())
 			return
 		}
+	}
+	switch {
+	case plan.Kind.ValueString() != "bucket":
+		plan.KmsKeyArn = types.StringNull()
+	case prior != nil && plan.Bucket.Equal(types.StringPointerValue(prior.Bucket)) && plan.AccountID.Equal(types.StringPointerValue(prior.AccountID)):
+		// The new object of a replace of the same bucket: no check, as the old source still holds it.
 		if configKey.IsNull() {
-			plan.KmsKeyArn = types.StringPointerValue(key)
+			plan.KmsKeyArn = types.StringPointerValue(prior.KmsKeyArn)
 		}
 	case plan.Bucket.IsUnknown() || plan.AccountID.IsUnknown():
 		return
@@ -596,8 +604,8 @@ func (r *AWSLogSourceResource) Update(ctx context.Context, req resource.UpdateRe
 			resp.Diagnostics.AddError("Log source stack not found",
 				fmt.Sprintf("Stream does not find stack %s (state %q). Deploy the stack, then change retry_token again.", state.StackName.ValueString(), answer.State))
 		case answer.Stack.Latest == nil || answer.Stack.Latest.TemplateURL == "":
-			resp.Diagnostics.AddError("No newer template",
-				"Stream has no newer template for this log source. Try again later, or set retry_token back to its prior value.")
+			resp.Diagnostics.AddError("No published template",
+				"Stream has no published template for this kind of log source. Try again later, or set retry_token back to its prior value.")
 		default:
 			plan.TemplateURL = types.StringValue(answer.Stack.Latest.TemplateURL)
 		}

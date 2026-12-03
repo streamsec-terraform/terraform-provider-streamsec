@@ -5,8 +5,12 @@ import (
 	"strings"
 	"testing"
 
+	"terraform-provider-streamsec/internal/client"
+
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
+	"github.com/hashicorp/terraform-plugin-framework/provider"
+	"github.com/hashicorp/terraform-plugin-framework/providerserver"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-go/tfprotov6"
@@ -363,7 +367,7 @@ func TestLogSourceModifyPlanSkipsCheckOnUpdateAndReplace(t *testing.T) {
 	})
 
 	t.Run("replace keeps the key", func(t *testing.T) {
-		planned := lsReplacePlan(t, map[string]tftypes.Value{
+		planned := lsReplacePlan(t, nil, map[string]tftypes.Value{
 			"kind": str("bucket"), "account_id": str(lsStreamAccount), "bucket": str("logs"), "region": str("eu-west-1"),
 			"eks_audit_files": tftypes.NewValue(tftypes.Bool, true),
 		}, "eks_audit_files")
@@ -374,8 +378,25 @@ func TestLogSourceModifyPlanSkipsCheckOnUpdateAndReplace(t *testing.T) {
 			t.Errorf("planned id = %v, want unknown for the new object", planned["id"])
 		}
 	})
+	t.Run("replace with another bucket checks it", func(t *testing.T) {
+		f, c := newOrgFake(t, map[string][]fakeResponse{lsCheckKey: {
+			trpcOK(`{"region":"eu-west-1","aws_account_id":"123456789012","listed":false,"kms_key_arn":"` + lsOtherKey + `","kms_from":"bucket"}`),
+		}})
+		planned := lsReplacePlan(t, c, map[string]tftypes.Value{
+			"kind": str("bucket"), "account_id": str(lsStreamAccount), "bucket": str("other-logs"), "region": str("eu-west-1"),
+		}, "bucket")
+		if got := strings.Join(f.procedures(), ","); got != lsCheckKey {
+			t.Errorf("calls = %s, want one checkBucket", got)
+		}
+		if body := f.bodyOf("checkBucket", 0); body["bucket"] != "other-logs" {
+			t.Errorf("checkBucket body = %v", body)
+		}
+		if !planned["kms_key_arn"].Equal(str(lsOtherKey)) {
+			t.Errorf("planned kms_key_arn = %v, want the new bucket's key", planned["kms_key_arn"])
+		}
+	})
 	t.Run("replace to an eks kind drops the key", func(t *testing.T) {
-		planned := lsReplacePlan(t, map[string]tftypes.Value{
+		planned := lsReplacePlan(t, nil, map[string]tftypes.Value{
 			"kind": str("eks_account"), "account_id": str(lsStreamAccount), "regions": lsStrList("us-east-1"),
 		}, "kind")
 		if !planned["kms_key_arn"].Equal(nullStr) {
@@ -387,9 +408,23 @@ func TestLogSourceModifyPlanSkipsCheckOnUpdateAndReplace(t *testing.T) {
 // lsReplacePlan plans a replace of lsProtocolState through the provider server, as Terraform
 // does: once with the prior state, then for the new object with a null prior state and the
 // first plan's private data. It returns the second planned state.
-func lsReplacePlan(t *testing.T, configAttrs map[string]tftypes.Value, wantReplace string) map[string]tftypes.Value {
+func lsReplacePlan(t *testing.T, c *client.Client, configAttrs map[string]tftypes.Value, wantReplace string) map[string]tftypes.Value {
 	t.Helper()
 	server, resp := protocolServer(t)
+	if c != nil {
+		server = providerserver.NewProtocol6(&fakeClientProvider{New("test")().(*StreamsecProvider), c})()
+		resp, _ = server.GetProviderSchema(context.Background(), &tfprotov6.GetProviderSchemaRequest{})
+		pv := resp.Provider.ValueType()
+		cfg, err := tfprotov6.NewDynamicValue(pv, tftypes.NewValue(pv, nil))
+		if err != nil {
+			t.Fatal(err)
+		}
+		configured, err := server.ConfigureProvider(context.Background(), &tfprotov6.ConfigureProviderRequest{Config: &cfg})
+		if err != nil {
+			t.Fatal(err)
+		}
+		requireNoProtocolErrors(t, configured.Diagnostics)
+	}
 	schema := resp.ResourceSchemas["streamsec_aws_log_source"]
 	prior := lsProtocolState()
 	config := lsProtocolAttrs(configAttrs)
@@ -472,7 +507,7 @@ func TestLogSourceRetryTokenUpdate(t *testing.T) {
 		wantError string
 	}{
 		{"newest template", found(`{"version":"4","template_url":"https://b.s3.amazonaws.com/eks-audit-v4.yaml"}`), ""},
-		{"no latest", found(`null`), "no newer template"},
+		{"no latest", found(`null`), "Stream has no published template"},
 		{"stack not found", trpcOK(`{"state":"none","stack":null}`), "stack"},
 	}
 	for _, tc := range cases {
@@ -780,4 +815,15 @@ func lsProtocolValues(t *testing.T, schema *tfprotov6.Schema, dv *tfprotov6.Dyna
 		t.Fatal(err)
 	}
 	return out
+}
+
+// fakeClientProvider is the provider with its Configure giving resources c.
+type fakeClientProvider struct {
+	*StreamsecProvider
+	c *client.Client
+}
+
+func (p *fakeClientProvider) Configure(ctx context.Context, req provider.ConfigureRequest, resp *provider.ConfigureResponse) {
+	resp.ResourceData = p.c
+	resp.DataSourceData = p.c
 }

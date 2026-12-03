@@ -2,6 +2,7 @@ package provider
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"terraform-provider-streamsec/internal/client"
 	"time"
@@ -66,7 +67,7 @@ func (r *AWSLogSourceInstallAckResource) Schema(ctx context.Context, req resourc
 				Validators:  []validator.Int64{int64validator.AtLeast(1)},
 			},
 			"stack_status": schema.StringAttribute{
-				Description: "The CloudFormation status of the stack at the end of the wait.",
+				Description: "The CloudFormation status of the stack at the end of the wait. `unknown` when Stream could not read the stack, `found_in_inventory` when it sees the StackSet's stacks but cannot read the StackSet: both with a warning.",
 				Computed:    true,
 			},
 		},
@@ -88,23 +89,42 @@ func (r *AWSLogSourceInstallAckResource) Configure(ctx context.Context, req reso
 	r.client = c
 }
 
+// ackGrace is how many reads in a row may fail or answer "unknown" before the wait stops.
+const ackGrace = 3
+
 func (r *AWSLogSourceInstallAckResource) wait(ctx context.Context, data *AWSLogSourceInstallAckResourceModel, diags *diag.Diagnostics) {
 	api := logSourceAPI{r.client}
 	id := data.LogSourceID.ValueString()
 	timeout := time.Duration(data.TimeoutMinutes.ValueInt64()) * orgTimeoutUnit
 
 	status := "not found"
-	unreadable := false
+	var warning string
+	failures, unknowns := 0, 0
 	err := waitFor(ctx, timeout, orgPollInterval, func() (bool, error) {
 		ans, err := api.readStack(ctx, id)
 		if err != nil {
+			var apiErr *client.APIError
+			if failures++; failures < ackGrace && (!errors.As(err, &apiErr) || apiErr.StatusCode >= 500) {
+				return false, nil
+			}
 			return false, err
 		}
+		failures = 0
 		if ans.State == "unknown" {
-			unreadable = true
+			if unknowns++; unknowns < ackGrace {
+				return false, nil
+			}
+			status = "unknown"
+			warning = "Stream could not read the stack, so the install is not checked. Check the stack in AWS."
 			return true, nil
 		}
-		if ans.State != "found" || ans.Stack == nil {
+		unknowns = 0
+		if ans.State == "found" && ans.Stack == nil {
+			status = "found_in_inventory"
+			warning = "Stream sees the StackSet's stacks in its inventory but cannot read the StackSet, so the install is not checked."
+			return true, nil
+		}
+		if ans.State != "found" {
 			status = "not found"
 			return false, nil
 		}
@@ -117,7 +137,8 @@ func (r *AWSLogSourceInstallAckResource) wait(ctx context.Context, data *AWSLogS
 			}
 			return false, fmt.Errorf("the stack failed: %s", failure)
 		}
-		allAdded := true
+		// null instances: Stream could not read them yet.
+		allAdded := st.Instances != nil
 		for _, in := range st.Instances {
 			switch in.State {
 			case "failed":
@@ -138,10 +159,8 @@ func (r *AWSLogSourceInstallAckResource) wait(ctx context.Context, data *AWSLogS
 			fmt.Sprintf("log source %s: %s (stack status %q)", id, err, status))
 		return
 	}
-	if unreadable {
-		diags.AddWarning("Stream cannot read the stack",
-			fmt.Sprintf("log source %s: Stream cannot read this stack, for example an eks_org source without organization_id. The install is not checked.", id))
-		status = "unknown"
+	if warning != "" {
+		diags.AddWarning("The install of the log source is not checked", fmt.Sprintf("log source %s: %s", id, warning))
 	}
 	data.ID = types.StringValue(id)
 	data.StackStatus = types.StringValue(status)

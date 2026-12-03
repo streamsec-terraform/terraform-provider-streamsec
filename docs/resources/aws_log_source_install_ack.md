@@ -36,4 +36,4 @@ resource "streamsec_aws_log_source_install_ack" "bucket" {
 ### Read-Only
 
 - `id` (String) The ID of the log source.
-- `stack_status` (String) The CloudFormation status of the stack at the end of the wait.
+- `stack_status` (String) The CloudFormation status of the stack at the end of the wait. `unknown` when Stream could not read the stack, `found_in_inventory` when it sees the StackSet's stacks but cannot read the StackSet: both with a warning.
