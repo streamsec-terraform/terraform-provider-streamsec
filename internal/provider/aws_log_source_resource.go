@@ -88,7 +88,7 @@ func (r *AWSLogSourceResource) Schema(ctx context.Context, req resource.SchemaRe
 		return []validator.String{stringvalidator.RegexMatches(re, "must be "+what)}
 	}
 	resp.Schema = schema.Schema{
-		MarkdownDescription: "An AWS log source in Stream Security: an S3 bucket of logs, or EKS audit logs of one account or of organizational units. Deploy the stack from `stack_name`, `stack_region`, `template_url` and `parameters`. Do not use `create_before_destroy`: Stream refuses a second source for the same bucket or EKS account.",
+		MarkdownDescription: "An AWS log source in Stream Security: an S3 bucket of logs, or EKS audit logs of one account or of OUs. Deploy the stack from `stack_name`, `stack_region`, `template_url` and `parameters`. Do not use `create_before_destroy`.",
 		Attributes: map[string]schema.Attribute{
 			"id": computedOnce("The ID of the log source."),
 			"kind": schema.StringAttribute{
@@ -143,19 +143,19 @@ func (r *AWSLogSourceResource) Schema(ctx context.Context, req resource.SchemaRe
 				PlanModifiers: replace,
 			},
 			"read": schema.StringAttribute{
-				Description: "`all`, `only` (the folders) or `skip` (the folders). For `bucket`. Changes in place: set the stack parameter `Read`.",
+				Description: "`all`, `only` or `skip` the folders. For `bucket`. Changes in place.",
 				Optional:    true,
 				Computed:    true,
 				Default:     stringdefault.StaticString("all"),
 				Validators:  []validator.String{stringvalidator.OneOf("all", "only", "skip")},
 			},
 			"folders": schema.ListAttribute{
-				Description: "The folders for `read`: up to 10 for `only`, 100 for `skip`. For `bucket`. Changes in place: set the stack parameter `Folders`.",
+				Description: "Folders for `read`: up to 10 for `only`, 100 for `skip`. For `bucket`. Changes in place.",
 				Optional:    true,
 				ElementType: types.StringType,
 			},
 			"kms_key_arn": schema.StringAttribute{
-				Description: "The KMS key of the bucket files, not an alias. For `bucket`. Not set: found by Stream's bucket check at plan.",
+				Description: "KMS key ARN of the bucket files. For `bucket`. Not set: Stream finds it at plan.",
 				Optional:    true,
 				Computed:    true,
 				Validators:  matches(kmsKeyPattern, "a KMS key ARN, not an alias"),
@@ -165,7 +165,7 @@ func (r *AWSLogSourceResource) Schema(ctx context.Context, req resource.SchemaRe
 				},
 			},
 			"delivery_mode": schema.StringAttribute{
-				Description:   "How the collector learns of new files: `eventbridge` (the stack turns on the bucket's EventBridge notifications; with `aws_s3_bucket_notification`, set `eventbridge = true` there), `sqs`, `sns` or `controltower` (both need `topic_arn`). For `bucket`.",
+				Description:   "How new files reach the collector: `eventbridge`, `sqs`, `sns` or `controltower` (the last two need `topic_arn`). For `bucket`.",
 				Optional:      true,
 				Computed:      true,
 				Default:       stringdefault.StaticString("eventbridge"),

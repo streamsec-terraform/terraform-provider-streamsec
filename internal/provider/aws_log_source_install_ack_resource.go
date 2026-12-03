@@ -67,7 +67,7 @@ func (r *AWSLogSourceInstallAckResource) Schema(ctx context.Context, req resourc
 				Validators:  []validator.Int64{int64validator.AtLeast(1)},
 			},
 			"stack_status": schema.StringAttribute{
-				Description: "The CloudFormation status of the stack at the end of the wait. `unknown` when Stream could not read the stack, `found_in_inventory` when it sees the StackSet's stacks but cannot read the StackSet: both with a warning.",
+				Description: "Stack status at the end of the wait. `unknown` or `found_in_inventory` (with a warning) when Stream cannot read the stack.",
 				Computed:    true,
 			},
 		},

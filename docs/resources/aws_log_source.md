@@ -3,12 +3,12 @@
 page_title: "streamsec_aws_log_source Resource - streamsec"
 subcategory: ""
 description: |-
-  An AWS log source in Stream Security: an S3 bucket of logs, or EKS audit logs of one account or of organizational units. Deploy the stack from stack_name, stack_region, template_url and parameters. Do not use create_before_destroy: Stream refuses a second source for the same bucket or EKS account.
+  An AWS log source in Stream Security: an S3 bucket of logs, or EKS audit logs of one account or of OUs. Deploy the stack from stack_name, stack_region, template_url and parameters. Do not use create_before_destroy.
 ---
 
 # streamsec_aws_log_source (Resource)
 
-An AWS log source in Stream Security: an S3 bucket of logs, or EKS audit logs of one account or of organizational units. Deploy the stack from `stack_name`, `stack_region`, `template_url` and `parameters`. Do not use `create_before_destroy`: Stream refuses a second source for the same bucket or EKS account.
+An AWS log source in Stream Security: an S3 bucket of logs, or EKS audit logs of one account or of OUs. Deploy the stack from `stack_name`, `stack_region`, `template_url` and `parameters`. Do not use `create_before_destroy`.
 
 The collection token is in `parameters` (sensitive). Import is not supported.
 
@@ -44,13 +44,13 @@ resource "aws_cloudformation_stack" "log_source" {
 
 - `account_id` (String) The Stream ID of the AWS account. For `bucket` and `eks_account`. Changing it replaces the resource.
 - `bucket` (String) The bucket name. For `bucket`. Changing it replaces the resource.
-- `delivery_mode` (String) How the collector learns of new files: `eventbridge` (the stack turns on the bucket's EventBridge notifications; with `aws_s3_bucket_notification`, set `eventbridge = true` there), `sqs`, `sns` or `controltower` (both need `topic_arn`). For `bucket`. Default `eventbridge`. Changing it replaces the resource.
+- `delivery_mode` (String) How new files reach the collector: `eventbridge`, `sqs`, `sns` or `controltower` (the last two need `topic_arn`). For `bucket`. Default `eventbridge`. Changing it replaces the resource.
 - `eks_audit_files` (Boolean) The bucket holds EKS audit logs from Firehose. For `bucket`. Default `false`. Changing it replaces the resource.
-- `folders` (List of String) The folders for `read`: up to 10 for `only`, 100 for `skip`. For `bucket`. Changes in place: set the stack parameter `Folders`.
-- `kms_key_arn` (String) The KMS key of the bucket files, not an alias. For `bucket`. Not set: found by Stream's bucket check at plan. Changing it replaces the resource.
+- `folders` (List of String) Folders for `read`: up to 10 for `only`, 100 for `skip`. For `bucket`. Changes in place.
+- `kms_key_arn` (String) KMS key ARN of the bucket files. For `bucket`. Not set: Stream finds it at plan. Changing it replaces the resource.
 - `ou_ids` (List of String) The root ID or OU IDs. For `eks_org`. Changing it replaces the resource.
 - `organization_id` (String) The Stream ID of a connected AWS organization. Optional, for `eks_org`. Changing it replaces the resource.
-- `read` (String) `all`, `only` (the folders) or `skip` (the folders). For `bucket`. Default `all`. Changes in place: set the stack parameter `Read`.
+- `read` (String) `all`, `only` or `skip` the folders. For `bucket`. Default `all`. Changes in place.
 - `region` (String) The bucket region. For `bucket`. Changing it replaces the resource.
 - `regions` (List of String) The regions of the EKS clusters. For `eks_account` (changes in place) and `eks_org` (replaces).
 - `retry_token` (String) Change it to load the newest template into `template_url`. For EKS kinds, also set the stack parameter `RetryToken` to it.
