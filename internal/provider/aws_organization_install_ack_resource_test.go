@@ -292,3 +292,24 @@ func TestInstallAckRetriesTransientErrors(t *testing.T) {
 		})
 	}
 }
+
+func TestInstallAckSyncFailuresCountedAfterGetSuccess(t *testing.T) {
+	f, c := newOrgFake(t, map[string][]fakeResponse{
+		"POST verify": {trpcOK(doneRecord)},
+		"GET get":     {trpcOK(`{"_id":"o1",` + pendingJSON + `}`)},
+		"POST sync":   {trpcFail(503, "unavailable")},
+	})
+	r := NewAWSOrganizationInstallAckResource()
+	s := configured(t, r, c)
+	_, diags := doCreate(t, r, s, ackPlan())
+	requireError(t, diags, "pending change", "o1", "503")
+	syncs := 0
+	for _, p := range f.procedures() {
+		if p == "POST sync" {
+			syncs++
+		}
+	}
+	if syncs != 3 {
+		t.Errorf("sync calls = %d, want 3: %v", syncs, f.procedures())
+	}
+}

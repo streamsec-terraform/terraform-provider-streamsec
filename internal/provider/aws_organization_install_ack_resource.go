@@ -136,10 +136,10 @@ func (r *AWSOrganizationInstallAckResource) wait(ctx context.Context, data *AWSO
 	deadline := time.Now().Add(timeout)
 
 	var last orgRecord
-	var retry streamRetry
+	var verifyRetry streamRetry
 	err := waitFor(ctx, timeout, orgPollInterval, func() (bool, error) {
 		rec, err := api.verify(ctx, id)
-		if again, err := retry.check(err); again || err != nil {
+		if again, err := verifyRetry.check(err); again || err != nil {
 			return false, err
 		}
 		last = rec
@@ -158,10 +158,10 @@ func (r *AWSOrganizationInstallAckResource) wait(ctx context.Context, data *AWSO
 	started := false
 	hard := false
 	var got orgRecord
-	retry = streamRetry{}
+	var getRetry, syncRetry streamRetry
 	err = waitFor(ctx, time.Until(deadline), orgPollInterval, func() (bool, error) {
 		rec, err := api.get(ctx, id)
-		if again, err := retry.check(err); again || err != nil {
+		if again, err := getRetry.check(err); again || err != nil {
 			hard = err != nil
 			return false, err
 		}
@@ -171,7 +171,7 @@ func (r *AWSOrganizationInstallAckResource) wait(ctx context.Context, data *AWSO
 		}
 		if !started {
 			started, err = api.sync(ctx, id)
-			if again, err := retry.check(err); again || err != nil {
+			if again, err := syncRetry.check(err); again || err != nil {
 				hard = err != nil
 				return false, err
 			}

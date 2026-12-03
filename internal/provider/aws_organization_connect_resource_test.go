@@ -524,3 +524,49 @@ func TestConnectUnknownAccountIDsNoWarningOnPartialList(t *testing.T) {
 	_, diags := doCreate(t, r, s, plan)
 	requireNoDiags(t, diags)
 }
+
+func TestConnectGetFailuresCountedAfterVerifySuccess(t *testing.T) {
+	seq := connectedSeq()
+	seq["POST verify"] = []fakeResponse{trpcOK(`{"_id":"o1","status":"CONNECTED"}`)}
+	seq["GET get"] = []fakeResponse{trpcFail(503, "unavailable")}
+	f, c := newOrgFake(t, seq)
+	r := NewAWSOrganizationConnectResource()
+	s := configured(t, r, c)
+	_, diags := doCreate(t, r, s, connectPlan())
+	requireError(t, diags, "o1", "503")
+	gets := 0
+	for _, p := range f.procedures() {
+		if p == "GET get" {
+			gets++
+		}
+	}
+	if gets != 3 {
+		t.Errorf("get calls = %d, want 3: %v", gets, f.procedures())
+	}
+}
+
+func TestConnectUnknownAccountIDsNamedOnce(t *testing.T) {
+	seq := connectedSeq()
+	accountsSeq(seq, 2)
+	_, c := newOrgFake(t, seq)
+	r := NewAWSOrganizationConnectResource()
+	s := configured(t, r, c)
+	plan := connectPlan()
+	plan.IncludedAccountIDs = strList("333", "333", "111")
+	_, diags := doCreate(t, r, s, plan)
+	if text := diagsText(diags); strings.Count(text, "333") != 1 || !strings.Contains(text, "Check the IDs") {
+		t.Errorf("diagnostics: %s", text)
+	}
+}
+
+func TestConnectUnknownAccountIDsNoWarningOnZeroTotal(t *testing.T) {
+	seq := connectedSeq()
+	seq["GET accounts"] = []fakeResponse{trpcOK(`{"results":[],"total":0,"current":0}`)}
+	_, c := newOrgFake(t, seq)
+	r := NewAWSOrganizationConnectResource()
+	s := configured(t, r, c)
+	plan := connectPlan()
+	plan.IncludedAccountIDs = strList("333")
+	_, diags := doCreate(t, r, s, plan)
+	requireNoDiags(t, diags)
+}

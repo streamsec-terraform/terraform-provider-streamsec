@@ -244,10 +244,10 @@ func (r *AWSOrganizationConnectResource) waitConnected(ctx context.Context, id s
 	var rootID string
 	var last orgRecord
 	var roleFailingSince time.Time
-	var retry streamRetry
+	var verifyRetry, getRetry streamRetry
 	err := waitFor(ctx, timeout, orgPollInterval, func() (bool, error) {
 		rec, err := api.verify(ctx, id)
-		if again, err := retry.check(err); again || err != nil {
+		if again, err := verifyRetry.check(err); again || err != nil {
 			return false, err
 		}
 		last = rec
@@ -255,7 +255,7 @@ func (r *AWSOrganizationConnectResource) waitConnected(ctx context.Context, id s
 			rootID = rec.RootID
 			if rootID == "" {
 				got, err := api.get(ctx, id)
-				if again, err := retry.check(err); again || err != nil {
+				if again, err := getRetry.check(err); again || err != nil {
 					return false, err
 				}
 				rootID = got.RootID
@@ -331,7 +331,7 @@ func (r *AWSOrganizationConnectResource) save(ctx context.Context, data *AWSOrga
 	}
 	if len(unknown) > 0 {
 		diags.AddWarning("Account IDs not in the organization",
-			fmt.Sprintf("organization %s does not list %s; Stream ignores them.", id, strings.Join(unknown, ", ")))
+			fmt.Sprintf("Organization %s does not list %s. Check the IDs.", id, strings.Join(unknown, ", ")))
 	}
 	if rec, err = api.saveSelection(ctx, id, ticked, unticked, data.AutoOnboard.ValueBool(), selectAll); err != nil {
 		diags.AddError("Error saving the account selection", err.Error())
@@ -375,13 +375,15 @@ func (r *AWSOrganizationConnectResource) selection(ctx context.Context, id strin
 	for _, a := range excluded {
 		listed[a] = true
 	}
-	if len(all) >= total {
-		known := map[string]bool{}
-		for _, a := range all {
-			known[a] = true
-		}
+	known := map[string]bool{}
+	for _, a := range all {
+		known[a] = true
+	}
+	if total > 0 && len(known) >= total {
+		named := map[string]bool{}
 		for _, a := range append(append([]string{}, included...), excluded...) {
-			if !known[a] {
+			if !known[a] && !named[a] {
+				named[a] = true
 				unknown = append(unknown, a)
 			}
 		}
