@@ -156,7 +156,7 @@ func (r *AWSLogSourceResource) Schema(ctx context.Context, req resource.SchemaRe
 				ElementType: types.StringType,
 			},
 			"kms_key_arn": schema.StringAttribute{
-				Description: "KMS key ARN of the bucket files. For `bucket`. Not set: Stream finds it at plan. Changing it replaces the resource.",
+				Description: "KMS key ARN of the bucket files. For `bucket`. Not set: Stream finds it at plan, if the bucket and account are known then. Changing it replaces the resource.",
 				Optional:    true,
 				Computed:    true,
 				Validators:  matches(logSourceKMSKeyPattern, "a KMS key ARN, not an alias"),
@@ -392,7 +392,13 @@ func (r *AWSLogSourceResource) ModifyPlan(ctx context.Context, req resource.Modi
 			plan.KmsKeyArn = types.StringPointerValue(prior.KmsKeyArn)
 		}
 	case plan.Bucket.IsUnknown() || plan.AccountID.IsUnknown():
-		return
+		// Known only at apply (for example depends_on on the module): no check, and a known key
+		// so that the module's KMS grant count is known at plan.
+		if configKey.IsNull() {
+			plan.KmsKeyArn = types.StringNull()
+			resp.Diagnostics.AddWarning("Bucket not checked",
+				"The bucket or the Stream account is known only at apply, so Stream cannot check the bucket or find its KMS key. For a customer managed key, set kms_key_arn.")
+		}
 	default:
 		facts, ok := r.checkBucket(ctx, plan, &resp.Diagnostics)
 		if !ok {
@@ -517,6 +523,9 @@ func (r *AWSLogSourceResource) Create(ctx context.Context, req resource.CreateRe
 	data.Parameters = params
 	if data.KmsKeyArn.IsUnknown() {
 		data.KmsKeyArn = types.StringPointerValue(answer.Source.KmsKeyArn)
+	} else if data.KmsKeyArn.IsNull() && answer.Source.KmsKeyArn != nil && data.Kind.ValueString() == "bucket" {
+		resp.Diagnostics.AddWarning("KMS key not given",
+			fmt.Sprintf("Stream found KMS key %s for bucket %s. Set kms_key_arn to it (this replaces the log source) so the collector can decrypt the files.", *answer.Source.KmsKeyArn, data.Bucket.ValueString()))
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
 }

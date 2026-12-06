@@ -339,15 +339,54 @@ func TestLogSourceModifyPlanCreateWithoutCheck(t *testing.T) {
 			t.Errorf("kms_key_arn = %v, calls = %v", got.KmsKeyArn, f.procedures())
 		}
 	})
-	t.Run("unknown bucket waits for apply", func(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		edit func(*AWSLogSourceResourceModel)
+	}{
+		{"unknown bucket", func(m *AWSLogSourceResourceModel) { m.Bucket = types.StringUnknown() }},
+		{"unknown account (depends_on)", func(m *AWSLogSourceResourceModel) { m.AccountID = types.StringUnknown() }},
+	} {
+		t.Run(tc.name+" plans a null key and warns", func(t *testing.T) {
+			plan := lsPlan("bucket")
+			tc.edit(&plan)
+			got, diags, f := runLogSourceModifyPlan(t, nil, plan, nil)
+			if diags.HasError() || diags.WarningsCount() != 1 || diags.Warnings()[0].Summary() != "Bucket not checked" {
+				t.Fatalf("diags = %v", diags)
+			}
+			if !got.KmsKeyArn.IsNull() || len(f.procedures()) != 0 {
+				t.Errorf("kms_key_arn = %v, calls = %v", got.KmsKeyArn, f.procedures())
+			}
+		})
+	}
+	t.Run("unknown account keeps a set key, no warning", func(t *testing.T) {
 		plan := lsPlan("bucket")
-		plan.Bucket = types.StringUnknown()
+		plan.AccountID = types.StringUnknown()
+		plan.KmsKeyArn = types.StringValue(lsKey)
 		got, diags, f := runLogSourceModifyPlan(t, nil, plan, nil)
 		requireNoDiags(t, diags)
-		if !got.KmsKeyArn.IsUnknown() || len(f.procedures()) != 0 {
+		if !got.KmsKeyArn.Equal(types.StringValue(lsKey)) || len(f.procedures()) != 0 {
 			t.Errorf("kms_key_arn = %v, calls = %v", got.KmsKeyArn, f.procedures())
 		}
 	})
+}
+
+func TestLogSourceCreateWarnsOnKeyFoundByStream(t *testing.T) {
+	created := trpcOK(`{"source":{"id":"` + lsSourceID + `","kind":"bucket","kms_key_arn":"` + lsKey + `","stack":{"name":"StreamSecurity-Logs-abc123def456","aws_account_id":"123456789012","region":"eu-west-1"}},"links":` + lsLinks(testLogSourceLink) + `}`)
+	_, c := newOrgFake(t, map[string][]fakeResponse{lsCreateKey: {created}})
+	r := NewAWSLogSourceResource()
+	s := configured(t, r, c)
+	plan := lsPlan("bucket")
+	plan.KmsKeyArn = types.StringNull()
+
+	state, diags := doCreate(t, r, s, plan)
+	if diags.HasError() || diags.WarningsCount() != 1 || diags.Warnings()[0].Summary() != "KMS key not given" {
+		t.Fatalf("diags = %v", diags)
+	}
+	var got AWSLogSourceResourceModel
+	getState(t, state, &got)
+	if !got.KmsKeyArn.IsNull() {
+		t.Errorf("kms_key_arn = %v, want null as planned", got.KmsKeyArn)
+	}
 }
 
 func TestLogSourceModifyPlanSkipsCheckOnUpdateAndReplace(t *testing.T) {

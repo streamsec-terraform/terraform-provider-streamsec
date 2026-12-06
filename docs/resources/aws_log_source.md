@@ -48,7 +48,7 @@ resource "aws_cloudformation_stack" "log_source" {
 - `delivery_mode` (String) How new files reach the collector: `eventbridge`, `sqs`, `sns` or `controltower` (the last two need `topic_arn`). For `bucket`. Default `eventbridge`. Changing it replaces the resource.
 - `eks_audit_files` (Boolean) The bucket holds EKS audit logs from Firehose. For `bucket`. Default `false`. Changing it replaces the resource.
 - `folders` (List of String) Folders for `read`: up to 10 for `only`, 100 for `skip`. For `bucket`. Changes in place.
-- `kms_key_arn` (String) KMS key ARN of the bucket files. For `bucket`. Not set: Stream finds it at plan. Changing it replaces the resource.
+- `kms_key_arn` (String) KMS key ARN of the bucket files. For `bucket`. Not set: Stream finds it at plan, if the bucket and account are known then. Changing it replaces the resource.
 - `organization_id` (String) The Stream ID of a connected AWS organization. Optional, for `eks_org`. Changing it replaces the resource.
 - `ou_ids` (List of String) The root ID or OU IDs. For `eks_org`. Changing it replaces the resource.
 - `read` (String) `all`, `only` or `skip` the folders. For `bucket`. Default `all`. Changes in place.
