@@ -165,7 +165,7 @@ func (d *AWSAccountDataSource) Read(ctx context.Context, req datasource.ReadRequ
 
 	if !accountFound {
 		resp.Diagnostics.AddError("AWS account not found",
-			fmt.Sprintf("AWS account %s is not in this Stream Security workspace. Connect it first, or add depends_on on the module that connects it.", data.CloudAccountID.ValueString()))
+			fmt.Sprintf("AWS account %s is not in this Stream Security workspace. Connect it first; in the same root, set wait_for on the module.", data.CloudAccountID.ValueString()))
 		return
 	}
 
