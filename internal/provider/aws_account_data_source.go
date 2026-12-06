@@ -139,30 +139,33 @@ func (d *AWSAccountDataSource) Read(ctx context.Context, req datasource.ReadRequ
 		return
 	}
 
-	accounts := res["accounts"].([]interface{})
+	accounts, _ := res["accounts"].([]interface{})
 	accountFound := false
 
 	for _, acc := range accounts {
-
-		account := acc.(map[string]interface{})
-		if account["cloud_account_id"].(string) == data.CloudAccountID.ValueString() {
-			if account["status"].(string) == "DELETING" {
-				resp.Diagnostics.AddError("Resource status is DELETING", fmt.Sprintf("Account with cloud_account_id: %s is being deleted.", data.CloudAccountID.ValueString()))
-				return
-			}
-			data.ID = types.StringValue(account["_id"].(string))
-			data.DisplayName = types.StringValue(account["display_name"].(string))
-			data.CloudRegions = utils.ConvertInterfaceToTypesList(account["cloud_regions"].([]interface{}))
-			data.TemplateURL = types.StringValue(account["template_url"].(string))
-			data.ExternalID = types.StringValue(account["external_id"].(string))
-			data.StreamSecCollectionToken = types.StringValue(account["lightlytics_collection_token"].(string))
-			data.AccountAuthToken = types.StringValue(account["account_auth_token"].(string))
-			accountFound = true
+		account, _ := acc.(map[string]interface{})
+		if cloudID, _ := account["cloud_account_id"].(string); cloudID != data.CloudAccountID.ValueString() {
+			continue
 		}
+		if status, _ := account["status"].(string); status == "DELETING" {
+			resp.Diagnostics.AddError("Resource status is DELETING", fmt.Sprintf("Account with cloud_account_id: %s is being deleted.", data.CloudAccountID.ValueString()))
+			return
+		}
+		// Fields can be null, for example template_url on an account added through an organization.
+		data.ID = accountString(account["_id"])
+		data.DisplayName = accountString(account["display_name"])
+		regions, _ := account["cloud_regions"].([]interface{})
+		data.CloudRegions = utils.ConvertInterfaceToTypesList(regions)
+		data.TemplateURL = accountString(account["template_url"])
+		data.ExternalID = accountString(account["external_id"])
+		data.StreamSecCollectionToken = accountString(account["lightlytics_collection_token"])
+		data.AccountAuthToken = accountString(account["account_auth_token"])
+		accountFound = true
 	}
 
 	if !accountFound {
-		resp.State.RemoveResource(ctx)
+		resp.Diagnostics.AddError("AWS account not found",
+			fmt.Sprintf("AWS account %s is not in this Stream Security workspace. Connect it first, or add depends_on on the module that connects it.", data.CloudAccountID.ValueString()))
 		return
 	}
 
@@ -174,4 +177,12 @@ func (d *AWSAccountDataSource) Read(ctx context.Context, req datasource.ReadRequ
 
 	// Save data into Terraform state
 	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
+}
+
+// accountString is the string value, or null when the API gives null.
+func accountString(v interface{}) types.String {
+	if s, ok := v.(string); ok {
+		return types.StringValue(s)
+	}
+	return types.StringNull()
 }
