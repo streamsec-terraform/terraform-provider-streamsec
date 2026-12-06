@@ -15,6 +15,8 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/int64default"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 )
@@ -30,6 +32,7 @@ type AWSOrganizationInstallAckResource struct {
 }
 
 type AWSOrganizationInstallAckResourceModel struct {
+	ID                    types.String `tfsdk:"id"`
 	OrganizationID        types.String `tfsdk:"organization_id"`
 	InstallStackID        types.String `tfsdk:"install_stack_id"`
 	InstallParametersHash types.String `tfsdk:"install_parameters_hash"`
@@ -54,6 +57,11 @@ func (r *AWSOrganizationInstallAckResource) Schema(ctx context.Context, req reso
 	resp.Schema = schema.Schema{
 		MarkdownDescription: "Waits until Stream sees the install stack of the AWS organization as done, makes Stream apply any pending change, and shows the counts and the template updates. Runs again when `install_stack_id` or `install_parameters_hash` changes. Delete does nothing.",
 		Attributes: map[string]schema.Attribute{
+			"id": schema.StringAttribute{
+				Description:   "Set when the first install is done, then the same: pass it to `wait_for` of the log source modules.",
+				Computed:      true,
+				PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
+			},
 			"organization_id": schema.StringAttribute{
 				Description: "The ID of the `streamsec_aws_organization` resource.",
 				Required:    true,
@@ -210,6 +218,9 @@ func (r *AWSOrganizationInstallAckResource) Create(ctx context.Context, req reso
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	if data.ID.IsUnknown() || data.ID.IsNull() {
+		data.ID = data.OrganizationID
+	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
 }
 
@@ -222,6 +233,9 @@ func (r *AWSOrganizationInstallAckResource) Update(ctx context.Context, req reso
 	r.wait(ctx, &data, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
 		return
+	}
+	if data.ID.IsUnknown() || data.ID.IsNull() {
+		data.ID = data.OrganizationID
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
 }

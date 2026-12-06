@@ -46,6 +46,9 @@ func TestInstallAckWaitsForInstallDone(t *testing.T) {
 	if got.MemberCount.ValueInt64() != 12 || got.ScannedAccountCount.ValueInt64() != 9 {
 		t.Errorf("counts = %s, %s", got.MemberCount, got.ScannedAccountCount)
 	}
+	if got.ID.ValueString() != got.OrganizationID.ValueString() || got.ID.IsNull() {
+		t.Errorf("id = %s, want the organization id %s", got.ID, got.OrganizationID)
+	}
 	if got := strings.Join(f.procedures(), ","); got != "POST verify,POST verify,GET get,POST sync,GET get" {
 		t.Errorf("calls = %s", got)
 	}
