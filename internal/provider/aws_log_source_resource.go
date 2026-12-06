@@ -336,6 +336,7 @@ type logSourceReplaced struct {
 	KmsKeyArn *string `json:"kms_key_arn"`
 	Bucket    *string `json:"bucket"`
 	AccountID *string `json:"account_id"`
+	ID        *string `json:"id"`
 }
 
 func (r *AWSLogSourceResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
@@ -354,7 +355,7 @@ func (r *AWSLogSourceResource) ModifyPlan(ctx context.Context, req resource.Modi
 			return
 		}
 		if resp.Private != nil {
-			prior, _ := json.Marshal(logSourceReplaced{state.KmsKeyArn.ValueStringPointer(), state.Bucket.ValueStringPointer(), state.AccountID.ValueStringPointer()})
+			prior, _ := json.Marshal(logSourceReplaced{state.KmsKeyArn.ValueStringPointer(), state.Bucket.ValueStringPointer(), state.AccountID.ValueStringPointer(), state.ID.ValueStringPointer()})
 			resp.Diagnostics.Append(resp.Private.SetKey(ctx, logSourceReplacedKMSKey, prior)...)
 		}
 		if !plan.RetryToken.Equal(state.RetryToken) {
@@ -394,17 +395,30 @@ func (r *AWSLogSourceResource) ModifyPlan(ctx context.Context, req resource.Modi
 	case plan.Bucket.IsUnknown() || plan.AccountID.IsUnknown():
 		// Known only at apply (for example depends_on on the module): no check, and a known key
 		// so that the module's KMS grant count is known at plan.
-		if configKey.IsNull() {
+		sameBucket := prior != nil && plan.Bucket.Equal(types.StringPointerValue(prior.Bucket))
+		if configKey.IsNull() && sameBucket {
+			plan.KmsKeyArn = types.StringPointerValue(prior.KmsKeyArn)
+		} else if configKey.IsNull() {
 			plan.KmsKeyArn = types.StringNull()
 			resp.Diagnostics.AddWarning("Bucket not checked",
 				"The bucket or the Stream account is known only at apply, so Stream cannot check the bucket or find its KMS key. For a customer managed key, set kms_key_arn.")
 		}
 	default:
-		facts, ok := r.checkBucket(ctx, plan, &resp.Diagnostics)
+		// The new object of a replace of the same bucket (for example a new Stream account id): the old
+		// source still lists the bucket until it is destroyed, so that is not an error.
+		replacing := ""
+		if prior != nil && prior.ID != nil && plan.Bucket.Equal(types.StringPointerValue(prior.Bucket)) {
+			replacing = *prior.ID
+		}
+		facts, ok := r.checkBucket(ctx, plan, replacing, &resp.Diagnostics)
 		if !ok {
 			return
 		}
-		if configKey.IsNull() {
+		if facts != nil && facts.Listed {
+			if configKey.IsNull() {
+				plan.KmsKeyArn = types.StringPointerValue(prior.KmsKeyArn)
+			}
+		} else if configKey.IsNull() {
 			plan.KmsKeyArn = types.StringNull()
 			if facts != nil {
 				plan.KmsKeyArn = types.StringPointerValue(facts.KmsKeyArn)
@@ -422,7 +436,8 @@ func (r *AWSLogSourceResource) ModifyPlan(ctx context.Context, req resource.Modi
 }
 
 // checkBucket reports the bucket facts. A failed call is a warning and returns nil facts.
-func (r *AWSLogSourceResource) checkBucket(ctx context.Context, plan AWSLogSourceResourceModel, diags *diag.Diagnostics) (*logSourceBucketFacts, bool) {
+// replacing is the ID of the source a replace destroys first; the bucket listed by it is not an error.
+func (r *AWSLogSourceResource) checkBucket(ctx context.Context, plan AWSLogSourceResourceModel, replacing string, diags *diag.Diagnostics) (*logSourceBucketFacts, bool) {
 	bucket := plan.Bucket.ValueString()
 	facts, err := logSourceAPI{r.client}.checkBucket(ctx, plan.AccountID.ValueString(), bucket, false)
 	if err != nil {
@@ -431,6 +446,8 @@ func (r *AWSLogSourceResource) checkBucket(ctx context.Context, plan AWSLogSourc
 		return nil, true
 	}
 	switch {
+	case facts.Listed && replacing != "" && facts.ListedSourceID == replacing:
+		return &facts, true
 	case facts.Listed && facts.ListedSourceID != "":
 		diags.AddError("Bucket is already a log source",
 			fmt.Sprintf("Bucket %s is already Stream log source %s. Remove that source or use another bucket.", bucket, facts.ListedSourceID))

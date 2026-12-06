@@ -148,7 +148,7 @@ func (d *AWSAccountDataSource) Read(ctx context.Context, req datasource.ReadRequ
 			continue
 		}
 		if status, _ := account["status"].(string); status == "DELETING" {
-			resp.Diagnostics.AddError("Resource status is DELETING", fmt.Sprintf("Account with cloud_account_id: %s is being deleted.", data.CloudAccountID.ValueString()))
+			resp.Diagnostics.AddError("Resource status is DELETING", fmt.Sprintf("Stream is removing AWS account %s, for example because an organization no longer scans it (included_account_ids, excluded_account_ids, exclude_account_tags). Log sources of this account need it scanned.", data.CloudAccountID.ValueString()))
 			return
 		}
 		// Fields can be null, for example template_url on an account added through an organization.

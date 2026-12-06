@@ -434,6 +434,32 @@ func TestLogSourceModifyPlanSkipsCheckOnUpdateAndReplace(t *testing.T) {
 			t.Errorf("planned kms_key_arn = %v, want the new bucket's key", planned["kms_key_arn"])
 		}
 	})
+	t.Run("replace with a new account id: the old source listing the bucket is no error", func(t *testing.T) {
+		f, c := newOrgFake(t, map[string][]fakeResponse{lsCheckKey: {
+			trpcOK(`{"region":"eu-west-1","listed":true,"listed_source_id":"` + lsSourceID + `"}`),
+		}})
+		planned := lsReplacePlan(t, c, map[string]tftypes.Value{
+			"kind": str("bucket"), "account_id": str("ffffffffffffffffffffffff"), "bucket": str("logs"), "region": str("eu-west-1"),
+		}, "account_id")
+		if got := strings.Join(f.procedures(), ","); got != lsCheckKey {
+			t.Errorf("calls = %s, want one checkBucket", got)
+		}
+		if !planned["kms_key_arn"].Equal(str(lsKey)) {
+			t.Errorf("planned kms_key_arn = %v, want the prior key", planned["kms_key_arn"])
+		}
+	})
+	t.Run("replace with a new account id: another source listing the bucket is an error", func(t *testing.T) {
+		_, c := newOrgFake(t, map[string][]fakeResponse{lsCheckKey: {
+			trpcOK(`{"region":"eu-west-1","listed":true,"listed_source_id":"aaaaaaaaaaaaaaaaaaaaaaaa"}`),
+		}})
+		r := NewAWSLogSourceResource()
+		configured(t, r, c)
+		plan := lsPlan("bucket")
+		var diags diag.Diagnostics
+		if _, ok := r.(*AWSLogSourceResource).checkBucket(context.Background(), plan, lsSourceID, &diags); ok || !diags.HasError() {
+			t.Fatalf("ok = %v, diags = %v", ok, diags)
+		}
+	})
 	t.Run("replace to an eks kind drops the key", func(t *testing.T) {
 		planned := lsReplacePlan(t, nil, map[string]tftypes.Value{
 			"kind": str("eks_account"), "account_id": str(lsStreamAccount), "regions": lsStrList("us-east-1"),
