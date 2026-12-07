@@ -364,6 +364,9 @@ func (r *AWSOrganizationConnectResource) selection(ctx context.Context, id strin
 		for _, a := range page.Results {
 			all = append(all, a.AWSAccountID)
 		}
+		if len(page.Results) == 0 && skip < page.Total {
+			return nil, nil, false, nil, fmt.Errorf("Stream listed %d of %d accounts of organization %s; try again", skip, page.Total, id)
+		}
 		if len(page.Results) == 0 || skip+accountsPageSize >= page.Total {
 			break
 		}

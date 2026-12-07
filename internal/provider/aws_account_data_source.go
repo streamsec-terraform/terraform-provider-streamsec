@@ -144,7 +144,7 @@ func (d *AWSAccountDataSource) Read(ctx context.Context, req datasource.ReadRequ
 	deadline := time.Now().Add(time.Duration(data.WaitMinutes.ValueInt64()) * time.Minute)
 	accountFound := false
 	for {
-		res, err := d.client.DoRequest(query, nil)
+		res, err := d.client.DoRequestContext(ctx, query, nil)
 
 		if err != nil {
 			resp.Diagnostics.AddError("Client Error", fmt.Sprintf("Unable to get account, got error: %s", err))

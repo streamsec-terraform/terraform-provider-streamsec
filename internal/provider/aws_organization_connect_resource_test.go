@@ -513,7 +513,8 @@ func TestConnectUnknownAccountIDsWarn(t *testing.T) {
 	}
 }
 
-func TestConnectUnknownAccountIDsNoWarningOnPartialList(t *testing.T) {
+// An empty page before the total means Stream did not list every account: saving would drop the unread ones.
+func TestConnectIncompleteAccountListIsAnError(t *testing.T) {
 	seq := connectedSeq()
 	seq["GET accounts"] = []fakeResponse{trpcOK(`{"results":[{"aws_account_id":"111"}],"total":300,"current":300}`), trpcOK(`{"results":[],"total":300,"current":300}`)}
 	_, c := newOrgFake(t, seq)
@@ -522,7 +523,7 @@ func TestConnectUnknownAccountIDsNoWarningOnPartialList(t *testing.T) {
 	plan := connectPlan()
 	plan.IncludedAccountIDs = strList("333")
 	_, diags := doCreate(t, r, s, plan)
-	requireNoDiags(t, diags)
+	requireError(t, diags, "of 300 accounts", "try again")
 }
 
 func TestConnectGetFailuresCountedAfterVerifySuccess(t *testing.T) {

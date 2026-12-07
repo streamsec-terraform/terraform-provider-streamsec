@@ -63,6 +63,7 @@ func lsPlan(kind string) AWSLogSourceResourceModel {
 		DeliveryMode:   types.StringValue("eventbridge"),
 		TopicArn:       types.StringNull(),
 		EksAuditFiles:  types.BoolValue(false),
+		FindKmsKey:     types.BoolValue(true),
 		RetryToken:     types.StringNull(),
 	}
 	lsComputedUnknown(&m)
@@ -839,7 +840,8 @@ func lsProtocolAttrs(over map[string]tftypes.Value) map[string]tftypes.Value {
 		"id": nullStr, "kind": nullStr, "account_id": nullStr, "organization_id": nullStr, "ou_ids": lsNullList,
 		"regions": lsNullList, "bucket": nullStr, "region": nullStr, "read": nullStr, "folders": lsNullList,
 		"kms_key_arn": nullStr, "delivery_mode": nullStr, "topic_arn": nullStr,
-		"eks_audit_files": tftypes.NewValue(tftypes.Bool, nil), "retry_token": nullStr, "stack_name": nullStr,
+		"eks_audit_files": tftypes.NewValue(tftypes.Bool, nil), "find_kms_key": tftypes.NewValue(tftypes.Bool, nil),
+		"retry_token": nullStr, "stack_name": nullStr,
 		"stack_region": nullStr, "stack_account_id": nullStr, "template_url": nullStr,
 		"parameters": tftypes.NewValue(tftypes.Map{ElementType: tftypes.String}, nil),
 	}
@@ -891,4 +893,63 @@ type lsFakeClientProvider struct {
 func (p *lsFakeClientProvider) Configure(ctx context.Context, req provider.ConfigureRequest, resp *provider.ConfigureResponse) {
 	resp.ResourceData = p.c
 	resp.DataSourceData = p.c
+}
+
+// find_kms_key = false: the check still runs, but the key is never filled, so a plan made again at apply
+// (when an unknown account became known) gives the same null as the first plan.
+func TestLogSourceModifyPlanFindKmsKeyOff(t *testing.T) {
+	plan := lsPlan("bucket")
+	plan.FindKmsKey = types.BoolValue(false)
+	got, diags, f := runLogSourceModifyPlan(t, map[string][]fakeResponse{lsCheckKey: {
+		trpcOK(`{"region":"eu-west-1","aws_account_id":"123456789012","kms_key_arn":"` + lsKey + `","kms_from":"bucket"}`),
+	}}, plan, nil)
+	requireNoDiags(t, diags)
+	if !got.KmsKeyArn.IsNull() || len(f.procedures()) != 1 {
+		t.Errorf("kms_key_arn = %v, calls = %v", got.KmsKeyArn, f.procedures())
+	}
+}
+
+// An update of read, folders or eks_account regions also changes the stack parameters that carry them.
+func TestLogSourceModifyPlanStackInputs(t *testing.T) {
+	params := func(kv ...string) types.Map {
+		m := map[string]attr.Value{}
+		for i := 0; i < len(kv); i += 2 {
+			m[kv[i]] = types.StringValue(kv[i+1])
+		}
+		return types.MapValueMust(types.StringType, m)
+	}
+	t.Run("bucket read and folders", func(t *testing.T) {
+		prior := lsState("bucket")
+		prior.Parameters = params("SourceId", lsSourceID, "Read", "all", "Folders", "")
+		plan := prior
+		plan.Read = types.StringValue("skip")
+		plan.Folders = strList("tmp/", "old/")
+		got, diags, _ := runLogSourceModifyPlan(t, nil, plan, &prior)
+		requireNoDiags(t, diags)
+		if !got.Parameters.Equal(params("SourceId", lsSourceID, "Read", "skip", "Folders", "tmp/,old/")) {
+			t.Errorf("parameters = %v", got.Parameters)
+		}
+	})
+	t.Run("eks_account regions", func(t *testing.T) {
+		prior := lsState("eks_account")
+		prior.Parameters = params("SourceId", lsSourceID, "Regions", "us-east-1")
+		plan := prior
+		plan.Regions = strList("us-east-1", "eu-west-1")
+		got, diags, _ := runLogSourceModifyPlan(t, nil, plan, &prior)
+		requireNoDiags(t, diags)
+		if !got.Parameters.Equal(params("SourceId", lsSourceID, "Regions", "us-east-1,eu-west-1")) {
+			t.Errorf("parameters = %v", got.Parameters)
+		}
+	})
+	t.Run("a key the link did not give is not added", func(t *testing.T) {
+		prior := lsState("bucket")
+		plan := prior
+		plan.Read = types.StringValue("skip")
+		plan.Folders = strList("tmp/")
+		got, diags, _ := runLogSourceModifyPlan(t, nil, plan, &prior)
+		requireNoDiags(t, diags)
+		if !got.Parameters.Equal(prior.Parameters) {
+			t.Errorf("parameters = %v, want unchanged %v", got.Parameters, prior.Parameters)
+		}
+	})
 }

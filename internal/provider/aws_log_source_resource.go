@@ -71,6 +71,7 @@ type AWSLogSourceResourceModel struct {
 	DeliveryMode   types.String `tfsdk:"delivery_mode"`
 	TopicArn       types.String `tfsdk:"topic_arn"`
 	EksAuditFiles  types.Bool   `tfsdk:"eks_audit_files"`
+	FindKmsKey     types.Bool   `tfsdk:"find_kms_key"`
 	RetryToken     types.String `tfsdk:"retry_token"`
 	StackName      types.String `tfsdk:"stack_name"`
 	StackRegion    types.String `tfsdk:"stack_region"`
@@ -178,6 +179,12 @@ func (r *AWSLogSourceResource) Schema(ctx context.Context, req resource.SchemaRe
 				Optional:      true,
 				Validators:    matches(logSourceTopicPattern, "an SNS topic ARN"),
 				PlanModifiers: replace,
+			},
+			"find_kms_key": schema.BoolAttribute{
+				Description: "Fill `kms_key_arn` from Stream's bucket check at plan. Set `false` when the bucket or account can be unknown at the first plan (for example `wait_for` on the module): the key must then come from `kms_key_arn`, so the plan does not change at apply. For `bucket`. Default `true`.",
+				Optional:    true,
+				Computed:    true,
+				Default:     booldefault.StaticBool(true),
 			},
 			"eks_audit_files": schema.BoolAttribute{
 				Description:   "The bucket holds EKS audit logs from Firehose. For `bucket`. Default `false`. Changing it replaces the resource.",
@@ -358,6 +365,7 @@ func (r *AWSLogSourceResource) ModifyPlan(ctx context.Context, req resource.Modi
 			prior, _ := json.Marshal(logSourceReplaced{state.KmsKeyArn.ValueStringPointer(), state.Bucket.ValueStringPointer(), state.AccountID.ValueStringPointer(), state.ID.ValueStringPointer()})
 			resp.Diagnostics.Append(resp.Private.SetKey(ctx, logSourceReplacedKMSKey, prior)...)
 		}
+		changed := logSourceStackInputs(ctx, &plan, &resp.Diagnostics)
 		if !plan.RetryToken.Equal(state.RetryToken) {
 			if plan.Kind.ValueString() == "eks_org" && plan.OrganizationID.IsNull() {
 				resp.Diagnostics.AddAttributeError(path.Root("retry_token"), "No template updates without organization_id",
@@ -365,6 +373,9 @@ func (r *AWSLogSourceResource) ModifyPlan(ctx context.Context, req resource.Modi
 				return
 			}
 			plan.TemplateURL = types.StringUnknown()
+			changed = true
+		}
+		if changed && !resp.Diagnostics.HasError() {
 			resp.Diagnostics.Append(resp.Plan.Set(ctx, &plan)...)
 		}
 		return
@@ -420,7 +431,7 @@ func (r *AWSLogSourceResource) ModifyPlan(ctx context.Context, req resource.Modi
 			}
 		} else if configKey.IsNull() {
 			plan.KmsKeyArn = types.StringNull()
-			if facts != nil {
+			if facts != nil && plan.FindKmsKey.ValueBool() {
 				plan.KmsKeyArn = types.StringPointerValue(facts.KmsKeyArn)
 			}
 			if facts != nil && facts.Region == nil {
@@ -645,4 +656,44 @@ func (r *AWSLogSourceResource) Delete(ctx context.Context, req resource.DeleteRe
 	if err := (logSourceAPI{r.client}).remove(ctx, data.ID.ValueString()); err != nil && !isStatus(err, http.StatusNotFound) {
 		resp.Diagnostics.AddError("Error removing the log source", err.Error())
 	}
+}
+
+// logSourceStackInputs writes read, folders and (eks_account) regions into the stack parameters that carry them,
+// so a stack fed from `parameters` gets the change. It reports whether a parameter changed.
+func logSourceStackInputs(ctx context.Context, plan *AWSLogSourceResourceModel, diags *diag.Diagnostics) bool {
+	if plan.Parameters.IsNull() || plan.Parameters.IsUnknown() {
+		return false
+	}
+	params := map[string]string{}
+	diags.Append(plan.Parameters.ElementsAs(ctx, &params, false)...)
+	if diags.HasError() {
+		return false
+	}
+	changed := false
+	set := func(key, value string) {
+		if old, ok := params[key]; ok && old != value {
+			params[key] = value
+			changed = true
+		}
+	}
+	switch plan.Kind.ValueString() {
+	case "bucket":
+		if !plan.Read.IsUnknown() && !plan.Read.IsNull() {
+			set("Read", plan.Read.ValueString())
+		}
+		if !plan.Folders.IsUnknown() {
+			set("Folders", strings.Join(listToStrings(ctx, plan.Folders, diags), ","))
+		}
+	case "eks_account":
+		if !plan.Regions.IsUnknown() && !plan.Regions.IsNull() {
+			set("Regions", strings.Join(listToStrings(ctx, plan.Regions, diags), ","))
+		}
+	}
+	if !changed {
+		return false
+	}
+	m, d := types.MapValueFrom(ctx, types.StringType, params)
+	diags.Append(d...)
+	plan.Parameters = m
+	return true
 }
