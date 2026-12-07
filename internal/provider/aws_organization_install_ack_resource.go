@@ -259,6 +259,10 @@ func (r *AWSOrganizationInstallAckResource) Read(ctx context.Context, req resour
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	// State from before id existed: set it on refresh, so a later update keeps it known.
+	if data.ID.IsNull() {
+		data.ID = data.OrganizationID
+	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
 }
 

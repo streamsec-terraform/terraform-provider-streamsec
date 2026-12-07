@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"terraform-provider-streamsec/internal/client"
 	"terraform-provider-streamsec/internal/utils"
+	"time"
 
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
 	"github.com/hashicorp/terraform-plugin-framework/datasource/schema"
@@ -37,7 +38,11 @@ type AWSAccountDataSourceModel struct {
 	ExternalID               types.String `tfsdk:"external_id"`
 	StreamSecCollectionToken types.String `tfsdk:"streamsec_collection_token"`
 	AccountAuthToken         types.String `tfsdk:"account_auth_token"`
+	WaitMinutes              types.Int64  `tfsdk:"wait_minutes"`
 }
+
+// accountWaitInterval is how often a missing account is looked up again while wait_minutes runs.
+var accountWaitInterval = 15 * time.Second
 
 func (d *AWSAccountDataSource) Metadata(ctx context.Context, req datasource.MetadataRequest, resp *datasource.MetadataResponse) {
 	resp.TypeName = req.ProviderTypeName + "_aws_account"
@@ -52,6 +57,10 @@ func (d *AWSAccountDataSource) Schema(ctx context.Context, req datasource.Schema
 			"cloud_account_id": schema.StringAttribute{
 				MarkdownDescription: "aws account id",
 				Required:            true,
+			},
+			"wait_minutes": schema.Int64Attribute{
+				MarkdownDescription: "Minutes to wait for the account to appear in Stream, for example while an organization onboarding adds its accounts. Default 0.",
+				Optional:            true,
 			},
 			"id": schema.StringAttribute{
 				MarkdownDescription: "The internal ID of the account.",
@@ -132,35 +141,47 @@ func (d *AWSAccountDataSource) Read(ctx context.Context, req datasource.ReadRequ
 			}
 		}`
 
-	res, err := d.client.DoRequest(query, nil)
-
-	if err != nil {
-		resp.Diagnostics.AddError("Client Error", fmt.Sprintf("Unable to get account, got error: %s", err))
-		return
-	}
-
-	accounts, _ := res["accounts"].([]interface{})
+	deadline := time.Now().Add(time.Duration(data.WaitMinutes.ValueInt64()) * time.Minute)
 	accountFound := false
+	for {
+		res, err := d.client.DoRequest(query, nil)
 
-	for _, acc := range accounts {
-		account, _ := acc.(map[string]interface{})
-		if cloudID, _ := account["cloud_account_id"].(string); cloudID != data.CloudAccountID.ValueString() {
-			continue
-		}
-		if status, _ := account["status"].(string); status == "DELETING" {
-			resp.Diagnostics.AddError("Resource status is DELETING", fmt.Sprintf("Stream is removing AWS account %s, for example because an organization no longer scans it (included_account_ids, excluded_account_ids, exclude_account_tags). Log sources of this account need it scanned.", data.CloudAccountID.ValueString()))
+		if err != nil {
+			resp.Diagnostics.AddError("Client Error", fmt.Sprintf("Unable to get account, got error: %s", err))
 			return
 		}
-		// Fields can be null, for example template_url on an account added through an organization.
-		data.ID = accountString(account["_id"])
-		data.DisplayName = accountString(account["display_name"])
-		regions, _ := account["cloud_regions"].([]interface{})
-		data.CloudRegions = utils.ConvertInterfaceToTypesList(regions)
-		data.TemplateURL = accountString(account["template_url"])
-		data.ExternalID = accountString(account["external_id"])
-		data.StreamSecCollectionToken = accountString(account["lightlytics_collection_token"])
-		data.AccountAuthToken = accountString(account["account_auth_token"])
-		accountFound = true
+
+		accounts, _ := res["accounts"].([]interface{})
+
+		for _, acc := range accounts {
+			account, _ := acc.(map[string]interface{})
+			if cloudID, _ := account["cloud_account_id"].(string); cloudID != data.CloudAccountID.ValueString() {
+				continue
+			}
+			if status, _ := account["status"].(string); status == "DELETING" {
+				resp.Diagnostics.AddError("Resource status is DELETING", fmt.Sprintf("Stream is removing AWS account %s, for example because an organization no longer scans it (included_account_ids, excluded_account_ids, exclude_account_tags). Log sources of this account need it scanned.", data.CloudAccountID.ValueString()))
+				return
+			}
+			// Fields can be null, for example template_url on an account added through an organization.
+			data.ID = accountString(account["_id"])
+			data.DisplayName = accountString(account["display_name"])
+			regions, _ := account["cloud_regions"].([]interface{})
+			data.CloudRegions = utils.ConvertInterfaceToTypesList(regions)
+			data.TemplateURL = accountString(account["template_url"])
+			data.ExternalID = accountString(account["external_id"])
+			data.StreamSecCollectionToken = accountString(account["lightlytics_collection_token"])
+			data.AccountAuthToken = accountString(account["account_auth_token"])
+			accountFound = true
+		}
+		if accountFound || !time.Now().Before(deadline) {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			resp.Diagnostics.AddError("AWS account not found", "Stopped while waiting for the account.")
+			return
+		case <-time.After(accountWaitInterval):
+		}
 	}
 
 	if !accountFound {

@@ -38,6 +38,7 @@ resource "streamsec_aws_organization_install_ack" "main" {
 
 ### Read-Only
 
+- `id` (String) Set when the first install is done, then the same: pass it to `wait_for` of the log source modules.
 - `member_count` (Number) The number of member accounts in the AWS organization.
 - `scanned_account_count` (Number) The number of accounts Stream scans.
 - `template_updates` (Attributes List) Template updates available. Set `retry_token` of the module to the value to take one. A `retry_token` change updates both stacks (access and install). (see [below for nested schema](#nestedatt--template_updates))

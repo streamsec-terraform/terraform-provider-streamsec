@@ -232,6 +232,9 @@ func TestInstallAckReadRefreshesTemplateUpdates(t *testing.T) {
 	if got.MemberCount.ValueInt64() != 5 || len(got.TemplateUpdates.Elements()) != 1 {
 		t.Errorf("state = %+v", got)
 	}
+	if got.ID.ValueString() != "o1" {
+		t.Errorf("id = %s, want o1 set on refresh of an older state", got.ID)
+	}
 	if !strings.Contains(got.TemplateUpdates.Elements()[0].String(), "rev-ff01") {
 		t.Errorf("update = %s", got.TemplateUpdates.Elements()[0])
 	}

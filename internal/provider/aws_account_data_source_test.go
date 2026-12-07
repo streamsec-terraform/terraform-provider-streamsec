@@ -4,18 +4,26 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-go/tftypes"
+
+	"terraform-provider-streamsec/internal/client"
 )
 
 func readAWSAccount(t *testing.T, accounts string) (AWSAccountDataSourceModel, diag.Diagnostics) {
 	t.Helper()
-	ctx := context.Background()
 	_, c := newFakeAPI(t, map[string]fakeResponse{"POST /graphql": accountsAnswer(accounts)})
+	return readAWSAccountWith(t, c, types.Int64Null())
+}
+
+func readAWSAccountWith(t *testing.T, c *client.Client, wait types.Int64) (AWSAccountDataSourceModel, diag.Diagnostics) {
+	t.Helper()
+	ctx := context.Background()
 	d := NewAWSAccountDataSource()
 	configureResp := &datasource.ConfigureResponse{}
 	d.(datasource.DataSourceWithConfigure).Configure(ctx, datasource.ConfigureRequest{ProviderData: c}, configureResp)
@@ -34,6 +42,7 @@ func readAWSAccount(t *testing.T, accounts string) (AWSAccountDataSourceModel, d
 		ExternalID:               types.StringNull(),
 		StreamSecCollectionToken: types.StringNull(),
 		AccountAuthToken:         types.StringNull(),
+		WaitMinutes:              wait,
 	}))
 	resp := &datasource.ReadResponse{State: tfsdk.State{Schema: s, Raw: tftypes.NewValue(s.Type().TerraformType(ctx), nil)}}
 	d.Read(ctx, datasource.ReadRequest{Config: tfsdk.Config{Schema: s, Raw: config.Raw}}, resp)
@@ -64,5 +73,20 @@ func TestAWSAccountDataSourceNotFound(t *testing.T) {
 	if !diags.HasError() || diags.Errors()[0].Summary() != "AWS account not found" ||
 		!strings.Contains(diags.Errors()[0].Detail(), "342709513957") {
 		t.Fatalf("diags = %v", diags)
+	}
+}
+
+func TestAWSAccountDataSourceWaitsForTheAccount(t *testing.T) {
+	old := accountWaitInterval
+	accountWaitInterval = time.Millisecond
+	t.Cleanup(func() { accountWaitInterval = old })
+	f, c := newOrgFake(t, map[string][]fakeResponse{"POST /graphql": {
+		accountsAnswer(`[{"_id":"other","cloud_account_id":"111122223333","status":"READY"}]`),
+		accountsAnswer(`[{"_id":"acc-1","cloud_account_id":"342709513957","status":"PENDING"}]`),
+	}})
+	got, diags := readAWSAccountWith(t, c, types.Int64Value(1))
+	requireNoDiags(t, diags)
+	if got.ID.ValueString() != "acc-1" || len(f.procedures()) != 2 {
+		t.Errorf("id = %s, calls = %v", got.ID, f.procedures())
 	}
 }
