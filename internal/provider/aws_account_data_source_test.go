@@ -34,7 +34,7 @@ func readAWSAccountWith(t *testing.T, c *client.Client, wait types.Int64) (AWSAc
 
 	config := tfsdk.State{Schema: s, Raw: tftypes.NewValue(s.Type().TerraformType(ctx), nil)}
 	requireNoDiags(t, config.Set(ctx, AWSAccountDataSourceModel{
-		CloudAccountID:           types.StringValue("342709513957"),
+		CloudAccountID:           types.StringValue("123456789012"),
 		ID:                       types.StringNull(),
 		DisplayName:              types.StringNull(),
 		CloudRegions:             types.ListNull(types.StringType),
@@ -57,7 +57,7 @@ func readAWSAccountWith(t *testing.T, c *client.Client, wait types.Int64) (AWSAc
 func TestAWSAccountDataSourceOrgAccountWithNullFields(t *testing.T) {
 	got, diags := readAWSAccount(t, `[
 		{"_id":"other","cloud_account_id":"111122223333","status":"READY"},
-		{"_id":"acc-1","cloud_account_id":"342709513957","display_name":"mgmt","status":"READY",
+		{"_id":"acc-1","cloud_account_id":"123456789012","display_name":"mgmt","status":"READY",
 		 "cloud_regions":null,"template_url":null,"external_id":null,"lightlytics_collection_token":"tok","account_auth_token":null}]`)
 	requireNoDiags(t, diags)
 	if got.ID.ValueString() != "acc-1" || got.DisplayName.ValueString() != "mgmt" || got.StreamSecCollectionToken.ValueString() != "tok" {
@@ -71,7 +71,7 @@ func TestAWSAccountDataSourceOrgAccountWithNullFields(t *testing.T) {
 func TestAWSAccountDataSourceNotFound(t *testing.T) {
 	_, diags := readAWSAccount(t, `[{"_id":"other","cloud_account_id":"111122223333","status":"READY"}]`)
 	if !diags.HasError() || diags.Errors()[0].Summary() != "AWS account not found" ||
-		!strings.Contains(diags.Errors()[0].Detail(), "342709513957") {
+		!strings.Contains(diags.Errors()[0].Detail(), "123456789012") {
 		t.Fatalf("diags = %v", diags)
 	}
 }
@@ -82,7 +82,7 @@ func TestAWSAccountDataSourceWaitsForTheAccount(t *testing.T) {
 	t.Cleanup(func() { accountWaitInterval = old })
 	f, c := newOrgFake(t, map[string][]fakeResponse{"POST /graphql": {
 		accountsAnswer(`[{"_id":"other","cloud_account_id":"111122223333","status":"READY"}]`),
-		accountsAnswer(`[{"_id":"acc-1","cloud_account_id":"342709513957","status":"PENDING"}]`),
+		accountsAnswer(`[{"_id":"acc-1","cloud_account_id":"123456789012","status":"PENDING"}]`),
 	}})
 	got, diags := readAWSAccountWith(t, c, types.Int64Value(1))
 	requireNoDiags(t, diags)
