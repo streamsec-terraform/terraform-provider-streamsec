@@ -301,9 +301,11 @@ func TestLogSourceModifyPlanBucketCheck(t *testing.T) {
 			edit: func(m *AWSLogSourceResourceModel) { m.KmsKeyArn = types.StringValue(lsKey) }, wantKms: types.StringValue(lsKey)},
 		{name: "key in another account", facts: trpcOK(`{"region":"eu-west-1","aws_account_id":"123456789012","kms_key_arn":"` + lsOtherKey + `","kms_from":"trail"}`),
 			wantWarn: []string{"999999999999", "kms_key_policy_statement"}, wantKms: types.StringValue(lsOtherKey)},
-		{name: "check refused", facts: trpcFail(403, "Forbidden"), wantWarn: []string{"kms_key_arn"}, wantKms: types.StringNull()},
+		{name: "check refused", facts: trpcFail(403, "Forbidden"), wantWarn: []string{"kms_key_arn"}, wantKms: types.StringUnknown()},
+		{name: "check refused, find_kms_key off", facts: trpcFail(403, "Forbidden"), edit: func(m *AWSLogSourceResourceModel) { m.FindKmsKey = types.BoolValue(false) },
+			wantWarn: []string{"kms_key_arn"}, wantKms: types.StringNull()},
 		{name: "bucket not read", facts: trpcOK(`{"region":null,"aws_account_id":"123456789012","unknown":["location"]}`),
-			wantWarn: []string{"could not read bucket logs", "kms_key_arn"}, wantKms: types.StringNull()},
+			wantWarn: []string{"could not read bucket logs", "kms_key_arn"}, wantKms: types.StringUnknown()},
 		{name: "bucket not read with kms in config", facts: trpcOK(`{"region":null,"aws_account_id":"123456789012"}`),
 			edit: func(m *AWSLogSourceResourceModel) { m.KmsKeyArn = types.StringValue(lsKey) }, wantKms: types.StringValue(lsKey)},
 	}

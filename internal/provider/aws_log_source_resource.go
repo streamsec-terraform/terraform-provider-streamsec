@@ -435,7 +435,12 @@ func (r *AWSLogSourceResource) ModifyPlan(ctx context.Context, req resource.Modi
 			}
 		} else if configKey.IsNull() {
 			plan.KmsKeyArn = types.StringNull()
-			if facts != nil && plan.FindKmsKey.ValueBool() {
+			switch {
+			case !plan.FindKmsKey.ValueBool():
+			case facts == nil || facts.Region == nil:
+				// The check failed or could not read the bucket: a check made again at apply may find a key.
+				plan.KmsKeyArn = types.StringUnknown()
+			default:
 				plan.KmsKeyArn = types.StringPointerValue(facts.KmsKeyArn)
 			}
 			if facts != nil && facts.Region == nil {
