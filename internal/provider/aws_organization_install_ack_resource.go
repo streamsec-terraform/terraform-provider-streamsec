@@ -63,8 +63,9 @@ func (r *AWSOrganizationInstallAckResource) Schema(ctx context.Context, req reso
 				PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
 			},
 			"organization_id": schema.StringAttribute{
-				Description: "The ID of the `streamsec_aws_organization` resource.",
-				Required:    true,
+				Description:   "The ID of the `streamsec_aws_organization` resource. Changing it replaces the resource.",
+				Required:      true,
+				PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplace()},
 			},
 			"install_stack_id": schema.StringAttribute{
 				Description: "The ID of the install CloudFormation stack.",

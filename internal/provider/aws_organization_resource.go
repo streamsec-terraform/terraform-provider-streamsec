@@ -184,7 +184,16 @@ func (r *AWSOrganizationResource) Create(ctx context.Context, req resource.Creat
 	if err != nil {
 		detail := err.Error()
 		if delErr := api.delete(ctx, rec.ID, false); delErr != nil {
-			detail += fmt.Sprintf("; deleting the new organization %s also failed: %s", rec.ID, delErr)
+			detail += fmt.Sprintf("; deleting the new organization %s also failed: %s. Terraform keeps its ID and deletes it at the next apply.", rec.ID, delErr)
+			// Keep the ID in state (tainted), so the next apply deletes the organization instead of leaving it unmanaged.
+			data.ID = types.StringValue(rec.ID)
+			for _, v := range []*types.String{&data.DisplayName, &data.StackRegion, &data.Suffix, &data.RoleName, &data.ExternalID, &data.CollectionToken,
+				&data.StreamAccountID, &data.StreamAPIURL, &data.CFTBucketName, &data.ArtifactBucketPrefix, &data.Status} {
+				if v.IsUnknown() {
+					*v = types.StringNull()
+				}
+			}
+			resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
 		}
 		resp.Diagnostics.AddError("Error reading the AWS organization stack values", detail)
 		return

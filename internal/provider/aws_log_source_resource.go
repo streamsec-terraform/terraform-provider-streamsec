@@ -535,7 +535,16 @@ func (r *AWSLogSourceResource) Create(ctx context.Context, req resource.CreateRe
 	if err != nil {
 		detail := fmt.Sprintf("%s. The new log source %s was removed.", err, id)
 		if rmErr := api.remove(ctx, id); rmErr != nil {
-			detail = fmt.Sprintf("%s. Removing the new log source %s also failed: %s", err, id, rmErr)
+			detail = fmt.Sprintf("%s. Removing the new log source %s also failed: %s. Terraform keeps its ID and removes it at the next apply.", err, id, rmErr)
+			// Keep the ID in state (tainted), so the next apply removes the source instead of leaving it unmanaged.
+			data.ID = types.StringValue(id)
+			for _, v := range []*types.String{&data.StackName, &data.StackRegion, &data.StackAccountID, &data.TemplateURL, &data.KmsKeyArn} {
+				if v.IsUnknown() {
+					*v = types.StringNull()
+				}
+			}
+			data.Parameters = types.MapNull(types.StringType)
+			resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
 		}
 		resp.Diagnostics.AddError("Error reading the log source stack values", detail)
 		return
@@ -663,6 +672,23 @@ func (r *AWSLogSourceResource) Delete(ctx context.Context, req resource.DeleteRe
 func logSourceStackInputs(ctx context.Context, plan *AWSLogSourceResourceModel, diags *diag.Diagnostics) bool {
 	if plan.Parameters.IsNull() || plan.Parameters.IsUnknown() {
 		return false
+	}
+	// An input known only at apply: the parameters are known only then too.
+	unknownList := func(l types.List) bool {
+		if l.IsUnknown() {
+			return true
+		}
+		for _, e := range l.Elements() {
+			if e.IsUnknown() {
+				return true
+			}
+		}
+		return false
+	}
+	kind := plan.Kind.ValueString()
+	if (kind == "bucket" && (plan.Read.IsUnknown() || unknownList(plan.Folders))) || (kind == "eks_account" && unknownList(plan.Regions)) {
+		plan.Parameters = types.MapUnknown(types.StringType)
+		return true
 	}
 	params := map[string]string{}
 	diags.Append(plan.Parameters.ElementsAs(ctx, &params, false)...)

@@ -347,3 +347,20 @@ func TestOrgDeleteRetriesTransientErrors(t *testing.T) {
 		})
 	}
 }
+
+// If the cleanup fails too, the ID stays in state so the next apply deletes the organization.
+func TestOrgCreateFailedCleanupKeepsTheID(t *testing.T) {
+	_, c := newOrgFake(t, map[string][]fakeResponse{
+		"POST create": {trpcOK(createdRecord(""))},
+		"POST delete": {trpcFail(500, "boom")},
+	})
+	r := NewAWSOrganizationResource()
+	s := configured(t, r, c)
+	state, diags := doCreate(t, r, s, orgModel())
+	requireError(t, diags, "full access", "next apply")
+	var got AWSOrganizationResourceModel
+	getState(t, state, &got)
+	if got.ID.ValueString() != "o1" {
+		t.Errorf("id = %s, want o1 kept for the next apply", got.ID)
+	}
+}

@@ -30,7 +30,7 @@ resource "streamsec_aws_organization_install_ack" "main" {
 
 - `install_parameters_hash` (String) A hash of the install stack parameters. A stack update keeps its ID, so a new hash runs the wait again.
 - `install_stack_id` (String) The ID of the install CloudFormation stack.
-- `organization_id` (String) The ID of the `streamsec_aws_organization` resource.
+- `organization_id` (String) The ID of the `streamsec_aws_organization` resource. Changing it replaces the resource.
 
 ### Optional
 

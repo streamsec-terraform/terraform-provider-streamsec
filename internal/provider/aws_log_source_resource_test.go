@@ -953,3 +953,33 @@ func TestLogSourceModifyPlanStackInputs(t *testing.T) {
 		}
 	})
 }
+
+// If the cleanup fails too, the ID stays in state so the next apply removes the source.
+func TestLogSourceCreateFailedCleanupKeepsTheID(t *testing.T) {
+	_, c := newOrgFake(t, map[string][]fakeResponse{
+		lsCreateKey: {lsCreated(`[]`)},
+		lsRemoveKey: {trpcFail(500, "boom")},
+	})
+	r := NewAWSLogSourceResource()
+	s := configured(t, r, c)
+	state, diags := doCreate(t, r, s, lsPlan("bucket"))
+	requireError(t, diags, "no stack link", "next apply")
+	var got AWSLogSourceResourceModel
+	getState(t, state, &got)
+	if got.ID.ValueString() != lsSourceID || !got.Parameters.IsNull() {
+		t.Errorf("state = id %s, parameters %v", got.ID, got.Parameters)
+	}
+}
+
+// An input known only at apply makes the parameters unknown, so the plan made again at apply can fill them.
+func TestLogSourceModifyPlanUnknownInputMakesParametersUnknown(t *testing.T) {
+	prior := lsState("bucket")
+	plan := prior
+	plan.Folders = types.ListValueMust(types.StringType, []attr.Value{types.StringUnknown()})
+	plan.Read = types.StringValue("only")
+	got, diags, _ := runLogSourceModifyPlan(t, nil, plan, &prior)
+	requireNoDiags(t, diags)
+	if !got.Parameters.IsUnknown() {
+		t.Errorf("parameters = %v, want unknown", got.Parameters)
+	}
+}
