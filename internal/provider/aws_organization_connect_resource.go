@@ -371,6 +371,9 @@ func (r *AWSOrganizationConnectResource) selection(ctx context.Context, id strin
 			break
 		}
 	}
+	if distinct := len(uniqueStrings(all)); total > 0 && distinct < total {
+		return nil, nil, false, nil, fmt.Errorf("Stream listed %d of %d accounts of organization %s; try again", distinct, total, id)
+	}
 	listed := map[string]bool{}
 	for _, a := range included {
 		listed[a] = true
@@ -467,4 +470,12 @@ func (r *AWSOrganizationConnectResource) Update(ctx context.Context, req resourc
 }
 
 func (r *AWSOrganizationConnectResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
+}
+
+func uniqueStrings(in []string) map[string]bool {
+	out := make(map[string]bool, len(in))
+	for _, v := range in {
+		out[v] = true
+	}
+	return out
 }

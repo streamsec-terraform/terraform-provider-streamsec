@@ -2,6 +2,7 @@ package provider
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -570,4 +571,24 @@ func TestConnectUnknownAccountIDsNoWarningOnZeroTotal(t *testing.T) {
 	plan.IncludedAccountIDs = strList("333")
 	_, diags := doCreate(t, r, s, plan)
 	requireNoDiags(t, diags)
+}
+
+// A short page before the total (99 then 1 of 101) also means an incomplete list.
+func TestConnectShortPageAccountListIsAnError(t *testing.T) {
+	ids := make([]string, 99)
+	for i := range ids {
+		ids[i] = fmt.Sprintf(`{"aws_account_id":"%03d"}`, i)
+	}
+	seq := connectedSeq()
+	seq["GET accounts"] = []fakeResponse{
+		trpcOK(`{"results":[` + strings.Join(ids, ",") + `],"total":101,"current":101}`),
+		trpcOK(`{"results":[{"aws_account_id":"999"}],"total":101,"current":101}`),
+	}
+	_, c := newOrgFake(t, seq)
+	r := NewAWSOrganizationConnectResource()
+	s := configured(t, r, c)
+	plan := connectPlan()
+	plan.ExcludedAccountIDs = strList("000")
+	_, diags := doCreate(t, r, s, plan)
+	requireError(t, diags, "100 of 101 accounts", "try again")
 }
