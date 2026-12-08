@@ -181,7 +181,7 @@ func (r *AWSLogSourceResource) Schema(ctx context.Context, req resource.SchemaRe
 				PlanModifiers: replace,
 			},
 			"find_kms_key": schema.BoolAttribute{
-				Description: "Fill `kms_key_arn` from Stream's bucket check at plan. Set `false` when the bucket or account can be unknown at the first plan (for example `wait_for` on the module): the key must then come from `kms_key_arn`, so the plan does not change at apply. For `bucket`. Default `true`.",
+				Description: "Fill `kms_key_arn` from Stream's bucket check. When the bucket or account is known only at apply, the key is then unknown until apply. Set `false` to keep it null at plan (for example to decide a KMS grant at plan); the key then comes only from `kms_key_arn`. For `bucket`. Default `true`.",
 				Optional:    true,
 				Computed:    true,
 				Default:     booldefault.StaticBool(true),
@@ -410,7 +410,11 @@ func (r *AWSLogSourceResource) ModifyPlan(ctx context.Context, req resource.Modi
 		if configKey.IsNull() && sameBucket {
 			plan.KmsKeyArn = types.StringPointerValue(prior.KmsKeyArn)
 		} else if configKey.IsNull() {
+			// find_kms_key: unknown, so the plan made again at apply may fill it. Off: null, known at plan.
 			plan.KmsKeyArn = types.StringNull()
+			if plan.FindKmsKey.ValueBool() {
+				plan.KmsKeyArn = types.StringUnknown()
+			}
 			resp.Diagnostics.AddWarning("Bucket not checked",
 				"The bucket or the Stream account is known only at apply, so Stream cannot check the bucket or find its KMS key. For a customer managed key, set kms_key_arn.")
 		}

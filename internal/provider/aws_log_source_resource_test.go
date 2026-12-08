@@ -2,6 +2,7 @@ package provider
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -347,17 +348,20 @@ func TestLogSourceModifyPlanCreateWithoutCheck(t *testing.T) {
 		{"unknown bucket", func(m *AWSLogSourceResourceModel) { m.Bucket = types.StringUnknown() }},
 		{"unknown account (depends_on)", func(m *AWSLogSourceResourceModel) { m.AccountID = types.StringUnknown() }},
 	} {
-		t.Run(tc.name+" plans a null key and warns", func(t *testing.T) {
-			plan := lsPlan("bucket")
-			tc.edit(&plan)
-			got, diags, f := runLogSourceModifyPlan(t, nil, plan, nil)
-			if diags.HasError() || diags.WarningsCount() != 1 || diags.Warnings()[0].Summary() != "Bucket not checked" {
-				t.Fatalf("diags = %v", diags)
-			}
-			if !got.KmsKeyArn.IsNull() || len(f.procedures()) != 0 {
-				t.Errorf("kms_key_arn = %v, calls = %v", got.KmsKeyArn, f.procedures())
-			}
-		})
+		for _, find := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, find_kms_key %v: warns, key unknown when on, null when off", tc.name, find), func(t *testing.T) {
+				plan := lsPlan("bucket")
+				plan.FindKmsKey = types.BoolValue(find)
+				tc.edit(&plan)
+				got, diags, f := runLogSourceModifyPlan(t, nil, plan, nil)
+				if diags.HasError() || diags.WarningsCount() != 1 || diags.Warnings()[0].Summary() != "Bucket not checked" {
+					t.Fatalf("diags = %v", diags)
+				}
+				if got.KmsKeyArn.IsUnknown() != find || (!find && !got.KmsKeyArn.IsNull()) || len(f.procedures()) != 0 {
+					t.Errorf("kms_key_arn = %v, calls = %v", got.KmsKeyArn, f.procedures())
+				}
+			})
+		}
 	}
 	t.Run("unknown account keeps a set key, no warning", func(t *testing.T) {
 		plan := lsPlan("bucket")
