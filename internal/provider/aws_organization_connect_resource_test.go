@@ -592,3 +592,81 @@ func TestConnectShortPageAccountListIsAnError(t *testing.T) {
 	_, diags := doCreate(t, r, s, plan)
 	requireError(t, diags, "100 of 101 accounts", "try again")
 }
+
+func TestConnectReadRefreshesAccountChoice(t *testing.T) {
+	const rec = `{"_id":"o1","root_id":"r-1","access":{"ou_ids":["ou-a"]},"realtime_regions":["eu-west-1","us-east-1"],"collector_skip_account_ids":[],"install_done_at":"2026-12-09T10:00:00Z","auto_onboard":%s}`
+	// 111 and 222 chosen, 333 not; 444 no choice yet; 555 connected on its own; 666 outside the folders; 777 left.
+	const members = `{"total":7,"current":6,"results":[
+		{"aws_account_id":"111","in_access":true,"selected":true},
+		{"aws_account_id":"222","in_access":true,"selected":true},
+		{"aws_account_id":"333","in_access":true,"selected":false},
+		{"aws_account_id":"444","in_access":true,"selected":null},
+		{"aws_account_id":"555","in_access":true,"selected":false,"already_connected":true},
+		{"aws_account_id":"666","in_access":false,"selected":false},
+		{"aws_account_id":"777","in_access":true,"selected":false,"left_at":"2026-12-01T00:00:00Z"}]}`
+	cases := []struct {
+		name               string
+		auto               string // auto_onboard in Stream
+		priorAuto          bool   // auto_onboard in the state
+		included, excluded []string
+		wantIncluded       string // "-": unchanged
+		wantExcluded       string
+		wantAuto           bool
+	}{
+		{"no lists, 333 unticked in Stream", "true", true, nil, nil, "-", "333", true},
+		{"excluded matches", "true", true, nil, []string{"333"}, "-", "-", true},
+		{"excluded 222 ticked in Stream", "true", true, nil, []string{"222", "333"}, "-", "333", true},
+		{"included matches (999 not a member)", "false", false, []string{"111", "222", "999"}, nil, "-", "-", false},
+		{"included 111 only, 222 ticked in Stream", "false", false, []string{"111"}, nil, "111,222", "-", false},
+		{"included with auto_onboard: later joiner 222 is no difference", "true", true, []string{"111"}, nil, "-", "-", true},
+		{"auto_onboard turned off in Stream", "false", true, nil, []string{"333"}, "-", "-", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, c := newOrgFake(t, map[string][]fakeResponse{
+				"GET get":      {trpcOK(fmt.Sprintf(rec, tc.auto))},
+				"GET accounts": {trpcOK(members)},
+			})
+			r := NewAWSOrganizationConnectResource()
+			s := configured(t, r, c)
+			prior := connectState()
+			prior.AutoOnboard = types.BoolValue(tc.priorAuto)
+			prior.IncludedAccountIDs = strList(tc.included...)
+			prior.ExcludedAccountIDs = strList(tc.excluded...)
+
+			state, diags := doRead(t, r, s, prior)
+			requireNoDiags(t, diags)
+			var got AWSOrganizationConnectResourceModel
+			getState(t, state, &got)
+			check := func(attr string, l types.List, before []string, want string) {
+				if want == "-" {
+					want = strings.Join(before, ",")
+				}
+				if g := strings.Join(listStrings(t, l), ","); g != want {
+					t.Errorf("%s = %q, want %q", attr, g, want)
+				}
+			}
+			check("included_account_ids", got.IncludedAccountIDs, tc.included, tc.wantIncluded)
+			check("excluded_account_ids", got.ExcludedAccountIDs, tc.excluded, tc.wantExcluded)
+			if got.AutoOnboard.ValueBool() != tc.wantAuto {
+				t.Errorf("auto_onboard = %v, want %v", got.AutoOnboard, tc.wantAuto)
+			}
+		})
+	}
+}
+
+func TestConnectReadSkipsAccountChoiceForLargeOrganizations(t *testing.T) {
+	_, c := newOrgFake(t, map[string][]fakeResponse{
+		"GET get":      {trpcOK(`{"_id":"o1","root_id":"r-1","access":{"ou_ids":["ou-a"]},"realtime_regions":["eu-west-1","us-east-1"],"collector_skip_account_ids":[],"install_done_at":"x","auto_onboard":true}`)},
+		"GET accounts": {trpcOK(`{"total":1500,"current":1500,"results":[{"aws_account_id":"111","in_access":true,"selected":false}]}`)},
+	})
+	r := NewAWSOrganizationConnectResource()
+	s := configured(t, r, c)
+	state, diags := doRead(t, r, s, connectState())
+	requireNoDiags(t, diags)
+	var got AWSOrganizationConnectResourceModel
+	getState(t, state, &got)
+	if len(got.ExcludedAccountIDs.Elements()) != 0 {
+		t.Errorf("excluded_account_ids = %v", got.ExcludedAccountIDs)
+	}
+}

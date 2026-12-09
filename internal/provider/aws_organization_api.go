@@ -57,12 +57,15 @@ type orgRecord struct {
 	TemplateUpdates         []orgTemplateUpdate `json:"template_updates"`
 	RemovingSince           string              `json:"removing_since"`
 	RegionsToSkip           *[]string           `json:"regions_to_skip"` // nil when the answer does not have it
+	AutoOnboard             *bool               `json:"auto_onboard"`
 }
 
 type orgAccount struct {
-	AWSAccountID string `json:"aws_account_id"`
-	InAccess     bool   `json:"in_access"`
-	Selected     *bool  `json:"selected"`
+	AWSAccountID     string `json:"aws_account_id"`
+	InAccess         bool   `json:"in_access"`
+	Selected         *bool  `json:"selected"`
+	AlreadyConnected bool   `json:"already_connected"`
+	LeftAt           string `json:"left_at"`
 }
 
 type orgAccountsPage struct {

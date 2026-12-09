@@ -2,6 +2,7 @@ package provider
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"sort"
@@ -343,36 +344,110 @@ func (r *AWSOrganizationConnectResource) save(ctx context.Context, data *AWSOrga
 	data.CollectorSkipAccountIDs = stringsToList(ctx, skip, diags)
 }
 
+var errTooManyAccounts = errors.New("too many accounts to list")
+
+// listAccounts reads every member account, with the total Stream gives. It fails on an incomplete list.
+func (r *AWSOrganizationConnectResource) listAccounts(ctx context.Context, id string) ([]orgAccount, int, error) {
+	api := orgAPI{r.client}
+	var all []orgAccount
+	total := 0
+	for skip := 0; ; skip += accountsPageSize {
+		page, err := api.accounts(ctx, id, skip, accountsPageSize)
+		if err != nil {
+			return nil, 0, err
+		}
+		total = page.Total
+		if page.Current > maxSelectionAccounts {
+			return nil, 0, fmt.Errorf("the organization has %d accounts: included_account_ids and excluded_account_ids work up to %d accounts: %w", page.Current, maxSelectionAccounts, errTooManyAccounts)
+		}
+		all = append(all, page.Results...)
+		if len(page.Results) == 0 && skip < page.Total {
+			return nil, 0, fmt.Errorf("Stream listed %d of %d accounts of organization %s; try again", skip, page.Total, id)
+		}
+		if len(page.Results) == 0 || skip+accountsPageSize >= page.Total {
+			break
+		}
+	}
+	ids := make([]string, 0, len(all))
+	for _, a := range all {
+		ids = append(ids, a.AWSAccountID)
+	}
+	if distinct := len(uniqueStrings(ids)); total > 0 && distinct < total {
+		return nil, 0, fmt.Errorf("Stream listed %d of %d accounts of organization %s; try again", distinct, total, id)
+	}
+	return all, total, nil
+}
+
+// refreshSelection shows a choice of accounts changed in Stream as a difference. It compares only the accounts
+// the choice covers (in the folders, not connected on their own, still members) and that have a choice: an
+// account with none (for example one that joined with auto_onboard off) follows auto_onboard, not the lists.
+// With included_account_ids and auto_onboard on, Stream also scans accounts that joined later: not a difference.
+// On a difference, the list in use (included_account_ids, else excluded_account_ids) gets Stream's choice.
+func (r *AWSOrganizationConnectResource) refreshSelection(ctx context.Context, rec orgRecord, data *AWSOrganizationConnectResourceModel, diags *diag.Diagnostics) {
+	if rec.AutoOnboard != nil && !data.AutoOnboard.IsNull() && *rec.AutoOnboard != data.AutoOnboard.ValueBool() {
+		data.AutoOnboard = types.BoolValue(*rec.AutoOnboard)
+	}
+	if rec.InstallDoneAt == "" {
+		return // before the install, Stream does not know yet which accounts the choice covers
+	}
+	members, _, err := r.listAccounts(ctx, data.OrganizationID.ValueString())
+	if errors.Is(err, errTooManyAccounts) {
+		return // chosen by folder: no list to compare
+	}
+	if err != nil {
+		diags.AddWarning("Account choice not read", fmt.Sprintf("A change of the accounts in Stream does not show in this plan: %s", err))
+		return
+	}
+	included := listToStrings(ctx, data.IncludedAccountIDs, diags)
+	excluded := listToStrings(ctx, data.ExcludedAccountIDs, diags)
+	inIncluded, inExcluded := uniqueStrings(included), uniqueStrings(excluded)
+	var selected, unselected []string
+	changed := false
+	for _, a := range members {
+		if !a.InAccess || a.AlreadyConnected || a.LeftAt != "" || a.Selected == nil {
+			continue
+		}
+		want := true
+		if len(included) > 0 {
+			want = inIncluded[a.AWSAccountID]
+		} else if len(excluded) > 0 {
+			want = !inExcluded[a.AWSAccountID]
+		}
+		joined := len(included) > 0 && *a.Selected && !want && data.AutoOnboard.ValueBool()
+		if *a.Selected != want && !joined {
+			changed = true
+		}
+		if *a.Selected && !joined {
+			selected = append(selected, a.AWSAccountID)
+		} else if !*a.Selected {
+			unselected = append(unselected, a.AWSAccountID)
+		}
+	}
+	if !changed {
+		return
+	}
+	sort.Strings(selected)
+	sort.Strings(unselected)
+	if len(included) > 0 {
+		data.IncludedAccountIDs = stringsToList(ctx, selected, diags)
+	} else {
+		data.ExcludedAccountIDs = stringsToList(ctx, unselected, diags)
+	}
+}
+
 // selection turns the include or exclude list into ticked and unticked accounts; no list selects all.
 // unknown lists the given IDs the organization does not have, only when every account was read.
 func (r *AWSOrganizationConnectResource) selection(ctx context.Context, id string, included, excluded []string) (ticked, unticked []string, selectAll bool, unknown []string, err error) {
 	if len(included) == 0 && len(excluded) == 0 {
 		return nil, nil, true, nil, nil
 	}
-	api := orgAPI{r.client}
-	var all []string
-	total := 0
-	for skip := 0; ; skip += accountsPageSize {
-		page, err := api.accounts(ctx, id, skip, accountsPageSize)
-		if err != nil {
-			return nil, nil, false, nil, err
-		}
-		total = page.Total
-		if page.Current > maxSelectionAccounts {
-			return nil, nil, false, nil, fmt.Errorf("the organization has %d accounts: included_account_ids and excluded_account_ids work up to %d accounts", page.Current, maxSelectionAccounts)
-		}
-		for _, a := range page.Results {
-			all = append(all, a.AWSAccountID)
-		}
-		if len(page.Results) == 0 && skip < page.Total {
-			return nil, nil, false, nil, fmt.Errorf("Stream listed %d of %d accounts of organization %s; try again", skip, page.Total, id)
-		}
-		if len(page.Results) == 0 || skip+accountsPageSize >= page.Total {
-			break
-		}
+	members, total, err := r.listAccounts(ctx, id)
+	if err != nil {
+		return nil, nil, false, nil, err
 	}
-	if distinct := len(uniqueStrings(all)); total > 0 && distinct < total {
-		return nil, nil, false, nil, fmt.Errorf("Stream listed %d of %d accounts of organization %s; try again", distinct, total, id)
+	var all []string
+	for _, a := range members {
+		all = append(all, a.AWSAccountID)
 	}
 	listed := map[string]bool{}
 	for _, a := range included {
@@ -441,6 +516,7 @@ func (r *AWSOrganizationConnectResource) Read(ctx context.Context, req resource.
 	if rec.RootID != "" {
 		data.RootID = types.StringValue(rec.RootID)
 	}
+	r.refreshSelection(ctx, rec, &data, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
 		return
 	}
