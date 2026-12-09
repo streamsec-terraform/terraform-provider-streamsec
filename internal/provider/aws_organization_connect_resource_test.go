@@ -13,6 +13,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
+	"github.com/hashicorp/terraform-plugin-go/tftypes"
 )
 
 func strList(values ...string) types.List {
@@ -396,13 +397,26 @@ func TestConnectDeleteCallsNothing(t *testing.T) {
 
 func runConnectModifyPlan(t *testing.T, plan AWSOrganizationConnectResourceModel) AWSOrganizationConnectResourceModel {
 	t.Helper()
+	state := connectState()
+	return runConnectModifyPlanWith(t, plan, plan, &state)
+}
+
+// runConnectModifyPlanWith runs ModifyPlan with a config and a prior state (nil: create).
+func runConnectModifyPlanWith(t *testing.T, plan, config AWSOrganizationConnectResourceModel, state *AWSOrganizationConnectResourceModel) AWSOrganizationConnectResourceModel {
+	t.Helper()
 	_, c := newOrgFake(t, nil)
 	r := NewAWSOrganizationConnectResource()
 	s := configured(t, r, c)
+	req := resource.ModifyPlanRequest{
+		Plan:   planOf(t, s, plan),
+		Config: tfsdk.Config{Schema: s, Raw: planOf(t, s, config).Raw},
+		State:  tfsdk.State{Schema: s, Raw: tftypes.NewValue(s.Type().TerraformType(context.Background()), nil)},
+	}
+	if state != nil {
+		req.State = stateOf(t, s, *state)
+	}
 	resp := &resource.ModifyPlanResponse{Plan: planOf(t, s, plan)}
-	r.(resource.ResourceWithModifyPlan).ModifyPlan(context.Background(), resource.ModifyPlanRequest{
-		Plan: planOf(t, s, plan), State: stateOf(t, s, connectState()),
-	}, resp)
+	r.(resource.ResourceWithModifyPlan).ModifyPlan(context.Background(), req, resp)
 	requireNoDiags(t, resp.Diagnostics)
 	var got AWSOrganizationConnectResourceModel
 	requireNoDiags(t, resp.Plan.Get(context.Background(), &got))
@@ -621,6 +635,8 @@ func TestConnectReadRefreshesAccountChoice(t *testing.T) {
 		{"included 111 only, 222 ticked in Stream", "false", false, []string{"111"}, nil, "111,222", "-", false},
 		{"included is exact: 222 auto-onboarded is a difference", "true", true, []string{"111"}, nil, "111,222", "-", true},
 		{"auto_onboard turned off in Stream", "false", true, nil, []string{"333"}, "-", "-", false},
+		{"included: auto_onboard turned on in Stream is a difference", "true", false, []string{"111", "222"}, nil, "-", "-", true},
+		{"included: auto_onboard off in Stream matches", "false", false, []string{"111", "222"}, nil, "-", "-", false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -713,5 +729,39 @@ func TestConnectUpdateSendsOnlyChangedSettings(t *testing.T) {
 				t.Errorf("computed values unknown after apply: %+v", got)
 			}
 		})
+	}
+}
+
+// included_account_ids is exact: auto_onboard is planned false when it is not set, on create and update.
+func TestConnectModifyPlanAutoOnboardOffWithIncludedList(t *testing.T) {
+	for name, state := range map[string]*AWSOrganizationConnectResourceModel{"create": nil, "update": func() *AWSOrganizationConnectResourceModel { m := connectState(); return &m }()} {
+		t.Run(name, func(t *testing.T) {
+			plan := connectState()
+			plan.IncludedAccountIDs = strList("111")
+			config := plan
+			config.AutoOnboard = types.BoolNull()
+			if got := runConnectModifyPlanWith(t, plan, config, state); got.AutoOnboard.ValueBool() {
+				t.Errorf("auto_onboard = %v, want false", got.AutoOnboard)
+			}
+			plan.IncludedAccountIDs = strList()
+			config.IncludedAccountIDs = strList()
+			if got := runConnectModifyPlanWith(t, plan, config, state); !got.AutoOnboard.ValueBool() {
+				t.Errorf("without a list auto_onboard = %v, want the default true", got.AutoOnboard)
+			}
+		})
+	}
+}
+
+func TestConnectValidateConfigRefusesAutoOnboardWithIncludedList(t *testing.T) {
+	_, c := newOrgFake(t, nil)
+	r := NewAWSOrganizationConnectResource()
+	s := configured(t, r, c)
+	config := connectPlan()
+	config.IncludedAccountIDs = strList("111")
+	config.AutoOnboard = types.BoolValue(true)
+	resp := &resource.ValidateConfigResponse{}
+	r.(resource.ResourceWithValidateConfig).ValidateConfig(context.Background(), resource.ValidateConfigRequest{Config: tfsdk.Config{Schema: s, Raw: planOf(t, s, config).Raw}}, resp)
+	if !resp.Diagnostics.HasError() || resp.Diagnostics.Errors()[0].Summary() != "auto_onboard with included_account_ids" {
+		t.Fatalf("diags = %v", resp.Diagnostics)
 	}
 }

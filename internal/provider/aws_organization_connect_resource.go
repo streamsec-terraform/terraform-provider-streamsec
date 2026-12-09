@@ -87,7 +87,7 @@ func (r *AWSOrganizationConnectResource) Schema(ctx context.Context, req resourc
 				ElementType: types.StringType,
 			},
 			"auto_onboard": schema.BoolAttribute{
-				Description: "Onboard new accounts of the organization automatically. Not with `included_account_ids`, which is exact: Stream then gets `false`.",
+				Description: "Onboard new accounts of the organization automatically. Default `true`, or `false` with `included_account_ids`, which is exact (`true` is then an error).",
 				Optional:    true,
 				Computed:    true,
 				Default:     booldefault.StaticBool(true),
@@ -151,27 +151,49 @@ func (r *AWSOrganizationConnectResource) ValidateConfig(ctx context.Context, req
 		resp.Diagnostics.AddAttributeError(path.Root("excluded_account_ids"), "Conflicting account lists",
 			"Set either included_account_ids or excluded_account_ids, not both.")
 	}
+	var autoOnboard types.Bool
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("auto_onboard"), &autoOnboard)...)
+	if len(included.Elements()) > 0 && autoOnboard.ValueBool() {
+		resp.Diagnostics.AddAttributeError(path.Root("auto_onboard"), "auto_onboard with included_account_ids",
+			"included_account_ids is exact: accounts that join later are not scanned. Leave auto_onboard unset or set it to false.")
+	}
 }
 
-// ModifyPlan keeps the computed values from state when folders and regions do not change:
-// account choice, auto_onboard and timeout cannot change them.
+// ModifyPlan plans auto_onboard false with included_account_ids (the list is exact), and keeps the computed
+// values from state when folders and regions do not change: account choice, auto_onboard and timeout cannot
+// change them.
 func (r *AWSOrganizationConnectResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
-	if req.State.Raw.IsNull() || req.Plan.Raw.IsNull() {
+	if req.Plan.Raw.IsNull() {
 		return
 	}
-	var plan, state AWSOrganizationConnectResourceModel
+	var plan AWSOrganizationConnectResourceModel
+	var configAuto types.Bool
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
-	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("auto_onboard"), &configAuto)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	if !plan.OrganizationalUnitIDs.Equal(state.OrganizationalUnitIDs) || !plan.RealtimeRegions.Equal(state.RealtimeRegions) {
-		return
+	changed := false
+	if configAuto.IsNull() && !plan.IncludedAccountIDs.IsUnknown() && len(plan.IncludedAccountIDs.Elements()) > 0 && plan.AutoOnboard.ValueBool() {
+		plan.AutoOnboard = types.BoolValue(false)
+		changed = true
 	}
-	plan.EffectiveOrganizationalUnitIDs = state.EffectiveOrganizationalUnitIDs
-	plan.EffectiveRealtimeRegions = state.EffectiveRealtimeRegions
-	plan.CollectorSkipAccountIDs = state.CollectorSkipAccountIDs
-	resp.Diagnostics.Append(resp.Plan.Set(ctx, &plan)...)
+	if !req.State.Raw.IsNull() {
+		var state AWSOrganizationConnectResourceModel
+		resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+		if resp.Diagnostics.HasError() {
+			return
+		}
+		if plan.OrganizationalUnitIDs.Equal(state.OrganizationalUnitIDs) && plan.RealtimeRegions.Equal(state.RealtimeRegions) {
+			plan.EffectiveOrganizationalUnitIDs = state.EffectiveOrganizationalUnitIDs
+			plan.EffectiveRealtimeRegions = state.EffectiveRealtimeRegions
+			plan.CollectorSkipAccountIDs = state.CollectorSkipAccountIDs
+			changed = true
+		}
+	}
+	if changed {
+		resp.Diagnostics.Append(resp.Plan.Set(ctx, &plan)...)
+	}
 }
 
 func listToStrings(ctx context.Context, l types.List, diags *diag.Diagnostics) []string {
@@ -409,8 +431,9 @@ func (r *AWSOrganizationConnectResource) listAccounts(ctx context.Context, id st
 // account with none (for example one that joined with auto_onboard off) follows auto_onboard, not the lists.
 // On a difference, the list in use (included_account_ids, else excluded_account_ids) gets Stream's choice.
 func (r *AWSOrganizationConnectResource) refreshSelection(ctx context.Context, rec orgRecord, data *AWSOrganizationConnectResourceModel, diags *diag.Diagnostics) {
-	// With included_account_ids the list is exact and auto_onboard is sent off: nothing to compare.
-	if rec.AutoOnboard != nil && !data.AutoOnboard.IsNull() && len(data.IncludedAccountIDs.Elements()) == 0 && *rec.AutoOnboard != data.AutoOnboard.ValueBool() {
+	// With included_account_ids Stream must have auto_onboard off (the list is exact).
+	effective := data.AutoOnboard.ValueBool() && len(data.IncludedAccountIDs.Elements()) == 0
+	if rec.AutoOnboard != nil && !data.AutoOnboard.IsNull() && *rec.AutoOnboard != effective {
 		data.AutoOnboard = types.BoolValue(*rec.AutoOnboard)
 	}
 	if rec.InstallDoneAt == "" {
