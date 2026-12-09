@@ -186,7 +186,10 @@ func (d *AWSAccountDataSource) Read(ctx context.Context, req datasource.ReadRequ
 			data.AccountAuthToken = accountString(account["account_auth_token"])
 			accountFound = true
 		}
-		if accountFound || !time.Now().Before(deadline) {
+		// With wait_minutes, also wait for the collection token: an account an organization just added gets it
+		// a little later, and a log source of the account needs it.
+		ready := accountFound && (data.WaitMinutes.ValueInt64() <= 0 || data.StreamSecCollectionToken.ValueString() != "")
+		if ready || !time.Now().Before(deadline) {
 			break
 		}
 		select {

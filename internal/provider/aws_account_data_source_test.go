@@ -84,7 +84,7 @@ func TestAWSAccountDataSourceWaitsForTheAccount(t *testing.T) {
 	t.Cleanup(func() { accountWaitInterval = old })
 	f, c := newOrgFake(t, map[string][]fakeResponse{"POST /graphql": {
 		accountsAnswer(`[{"_id":"other","cloud_account_id":"111122223333","status":"READY"}]`),
-		accountsAnswer(`[{"_id":"acc-1","cloud_account_id":"123456789012","status":"PENDING"}]`),
+		accountsAnswer(`[{"_id":"acc-1","cloud_account_id":"123456789012","status":"PENDING","lightlytics_collection_token":"tok"}]`),
 	}})
 	got, diags := readAWSAccountWith(t, c, types.Int64Value(1))
 	requireNoDiags(t, diags)
@@ -114,5 +114,46 @@ func TestAWSAccountDataSourceSlowLookupStopsAtTheDeadline(t *testing.T) {
 	}
 	if took := time.Since(start); took > 2*time.Second {
 		t.Errorf("took %s, want about the 50ms deadline", took)
+	}
+}
+
+// With wait_minutes, an account without its collection token yet (just added by an organization) is read again.
+func TestAWSAccountDataSourceWaitsForTheCollectionToken(t *testing.T) {
+	old := accountWaitInterval
+	accountWaitInterval = time.Millisecond
+	t.Cleanup(func() { accountWaitInterval = old })
+	f, c := newOrgFake(t, map[string][]fakeResponse{"POST /graphql": {
+		accountsAnswer(`[{"_id":"acc-1","cloud_account_id":"123456789012","status":"PENDING","lightlytics_collection_token":null}]`),
+		accountsAnswer(`[{"_id":"acc-1","cloud_account_id":"123456789012","status":"READY","lightlytics_collection_token":"tok"}]`),
+	}})
+	got, diags := readAWSAccountWith(t, c, types.Int64Value(1))
+	requireNoDiags(t, diags)
+	if got.StreamSecCollectionToken.ValueString() != "tok" || len(f.procedures()) != 2 {
+		t.Errorf("token = %s, calls = %v", got.StreamSecCollectionToken, f.procedures())
+	}
+}
+
+// Without wait_minutes, an account without a token is returned at once (no change for existing users).
+func TestAWSAccountDataSourceNoWaitReturnsAccountWithoutToken(t *testing.T) {
+	got, diags := readAWSAccount(t, `[{"_id":"acc-1","cloud_account_id":"123456789012","status":"PENDING","lightlytics_collection_token":null}]`)
+	requireNoDiags(t, diags)
+	if got.ID.ValueString() != "acc-1" || !got.StreamSecCollectionToken.IsNull() {
+		t.Errorf("got = %+v", got)
+	}
+}
+
+// The wait ends with the account found but still without a token: the account is returned (the log source
+// create then names the missing key).
+func TestAWSAccountDataSourceWaitEndsWithoutToken(t *testing.T) {
+	oldUnit, oldInterval := accountWaitUnit, accountWaitInterval
+	accountWaitUnit, accountWaitInterval = 30*time.Millisecond, time.Millisecond
+	t.Cleanup(func() { accountWaitUnit, accountWaitInterval = oldUnit, oldInterval })
+	_, c := newOrgFake(t, map[string][]fakeResponse{"POST /graphql": {
+		accountsAnswer(`[{"_id":"acc-1","cloud_account_id":"123456789012","status":"PENDING","lightlytics_collection_token":null}]`),
+	}})
+	got, diags := readAWSAccountWith(t, c, types.Int64Value(1))
+	requireNoDiags(t, diags)
+	if got.ID.ValueString() != "acc-1" {
+		t.Errorf("got = %+v", got)
 	}
 }
