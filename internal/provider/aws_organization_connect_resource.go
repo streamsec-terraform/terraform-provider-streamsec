@@ -174,7 +174,13 @@ func (r *AWSOrganizationConnectResource) ModifyPlan(ctx context.Context, req res
 		return
 	}
 	changed := false
-	if configAuto.IsNull() && !plan.IncludedAccountIDs.IsUnknown() && len(plan.IncludedAccountIDs.Elements()) > 0 && plan.AutoOnboard.ValueBool() {
+	switch {
+	case !configAuto.IsNull():
+	case plan.IncludedAccountIDs.IsUnknown():
+		// Known at apply: false with a list, else the default. Unknown until then.
+		plan.AutoOnboard = types.BoolUnknown()
+		changed = true
+	case len(plan.IncludedAccountIDs.Elements()) > 0 && plan.AutoOnboard.ValueBool():
 		plan.AutoOnboard = types.BoolValue(false)
 		changed = true
 	}

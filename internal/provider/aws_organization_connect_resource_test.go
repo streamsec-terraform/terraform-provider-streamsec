@@ -748,6 +748,11 @@ func TestConnectModifyPlanAutoOnboardOffWithIncludedList(t *testing.T) {
 			if got := runConnectModifyPlanWith(t, plan, config, state); !got.AutoOnboard.ValueBool() {
 				t.Errorf("without a list auto_onboard = %v, want the default true", got.AutoOnboard)
 			}
+			plan.IncludedAccountIDs = types.ListUnknown(types.StringType)
+			config.IncludedAccountIDs = types.ListUnknown(types.StringType)
+			if got := runConnectModifyPlanWith(t, plan, config, state); !got.AutoOnboard.IsUnknown() {
+				t.Errorf("list known only at apply: auto_onboard = %v, want unknown", got.AutoOnboard)
+			}
 		})
 	}
 }
