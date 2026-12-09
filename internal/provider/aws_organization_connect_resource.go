@@ -87,13 +87,13 @@ func (r *AWSOrganizationConnectResource) Schema(ctx context.Context, req resourc
 				ElementType: types.StringType,
 			},
 			"auto_onboard": schema.BoolAttribute{
-				Description: "Onboard new accounts of the organization automatically.",
+				Description: "Onboard new accounts of the organization automatically. Not with `included_account_ids`, which is exact: Stream then gets `false`.",
 				Optional:    true,
 				Computed:    true,
 				Default:     booldefault.StaticBool(true),
 			},
 			"included_account_ids": schema.ListAttribute{
-				Description: "Scan only these accounts. The lists change scanning only. Not with `excluded_account_ids`. Up to 1000 accounts in the organization.",
+				Description: "Scan only these accounts; accounts that join later are not scanned (`auto_onboard` does not apply). The lists change scanning only. Not with `excluded_account_ids`. Up to 1000 accounts in the organization.",
 				Optional:    true,
 				Computed:    true,
 				ElementType: types.StringType,
@@ -232,7 +232,7 @@ func (r *AWSOrganizationConnectResource) Create(ctx context.Context, req resourc
 		return
 	}
 	data.RootID = types.StringValue(rootID)
-	r.save(ctx, &data, &resp.Diagnostics)
+	r.save(ctx, &data, saveAll, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -301,7 +301,13 @@ func (r *AWSOrganizationConnectResource) waitConnected(ctx context.Context, id s
 }
 
 // save sends folders, real-time regions and selection, then sets the computed values from the last answer.
-func (r *AWSOrganizationConnectResource) save(ctx context.Context, data *AWSOrganizationConnectResourceModel, diags *diag.Diagnostics) {
+// saveParts says which settings save sends. An update sends only the changed ones, so an unrelated change
+// (for example timeout_minutes) does not send the account choice again.
+type saveParts struct{ folders, regions, selection bool }
+
+var saveAll = saveParts{true, true, true}
+
+func (r *AWSOrganizationConnectResource) save(ctx context.Context, data *AWSOrganizationConnectResourceModel, parts saveParts, diags *diag.Diagnostics) {
 	api := orgAPI{r.client}
 	id := data.OrganizationID.ValueString()
 	ouIDs := listToStrings(ctx, data.OrganizationalUnitIDs, diags)
@@ -310,12 +316,17 @@ func (r *AWSOrganizationConnectResource) save(ctx context.Context, data *AWSOrga
 	if diags.HasError() {
 		return
 	}
-	rec, err := api.saveFolders(ctx, id, ouIDs)
-	if err != nil {
-		diags.AddError("Error saving the organizational units", err.Error())
-		return
+	var rec orgRecord
+	var err error
+	saved := false
+	if parts.folders {
+		if rec, err = api.saveFolders(ctx, id, ouIDs); err != nil {
+			diags.AddError("Error saving the organizational units", err.Error())
+			return
+		}
+		saved = true
 	}
-	if !data.RealtimeRegions.IsNull() {
+	if parts.regions && !data.RealtimeRegions.IsNull() {
 		regions := listToStrings(ctx, data.RealtimeRegions, diags)
 		if diags.HasError() {
 			return
@@ -324,24 +335,39 @@ func (r *AWSOrganizationConnectResource) save(ctx context.Context, data *AWSOrga
 			diags.AddError("Error saving the real-time regions", err.Error())
 			return
 		}
+		saved = true
 	}
-	ticked, unticked, selectAll, unknown, err := r.selection(ctx, id, included, excluded)
-	if err != nil {
-		diags.AddError("Error choosing the accounts", err.Error())
-		return
+	if parts.selection {
+		if rec, err = r.saveSelection(ctx, id, included, excluded, data.AutoOnboard.ValueBool(), diags); err != nil {
+			return
+		}
+		saved = true
 	}
-	if len(unknown) > 0 {
-		diags.AddWarning("Account IDs not in the organization",
-			fmt.Sprintf("Organization %s does not list %s. Check the IDs.", id, strings.Join(unknown, ", ")))
-	}
-	if rec, err = api.saveSelection(ctx, id, ticked, unticked, data.AutoOnboard.ValueBool(), selectAll); err != nil {
-		diags.AddError("Error saving the account selection", err.Error())
+	if !saved {
 		return
 	}
 	ous, regions, skip := effectiveOrg(rec)
 	data.EffectiveOrganizationalUnitIDs = stringsToList(ctx, ous, diags)
 	data.EffectiveRealtimeRegions = stringsToList(ctx, regions, diags)
 	data.CollectorSkipAccountIDs = stringsToList(ctx, skip, diags)
+}
+
+// saveSelection sends the account choice. With included_account_ids the list is exact, so auto_onboard is sent off.
+func (r *AWSOrganizationConnectResource) saveSelection(ctx context.Context, id string, included, excluded []string, autoOnboard bool, diags *diag.Diagnostics) (orgRecord, error) {
+	ticked, unticked, selectAll, unknown, err := r.selection(ctx, id, included, excluded)
+	if err != nil {
+		diags.AddError("Error choosing the accounts", err.Error())
+		return orgRecord{}, err
+	}
+	if len(unknown) > 0 {
+		diags.AddWarning("Account IDs not in the organization",
+			fmt.Sprintf("Organization %s does not list %s. Check the IDs.", id, strings.Join(unknown, ", ")))
+	}
+	rec, err := orgAPI{r.client}.saveSelection(ctx, id, ticked, unticked, autoOnboard && len(included) == 0, selectAll)
+	if err != nil {
+		diags.AddError("Error saving the account selection", err.Error())
+	}
+	return rec, err
 }
 
 var errTooManyAccounts = errors.New("too many accounts to list")
@@ -381,10 +407,10 @@ func (r *AWSOrganizationConnectResource) listAccounts(ctx context.Context, id st
 // refreshSelection shows a choice of accounts changed in Stream as a difference. It compares only the accounts
 // the choice covers (in the folders, not connected on their own, still members) and that have a choice: an
 // account with none (for example one that joined with auto_onboard off) follows auto_onboard, not the lists.
-// With included_account_ids and auto_onboard on, Stream also scans accounts that joined later: not a difference.
 // On a difference, the list in use (included_account_ids, else excluded_account_ids) gets Stream's choice.
 func (r *AWSOrganizationConnectResource) refreshSelection(ctx context.Context, rec orgRecord, data *AWSOrganizationConnectResourceModel, diags *diag.Diagnostics) {
-	if rec.AutoOnboard != nil && !data.AutoOnboard.IsNull() && *rec.AutoOnboard != data.AutoOnboard.ValueBool() {
+	// With included_account_ids the list is exact and auto_onboard is sent off: nothing to compare.
+	if rec.AutoOnboard != nil && !data.AutoOnboard.IsNull() && len(data.IncludedAccountIDs.Elements()) == 0 && *rec.AutoOnboard != data.AutoOnboard.ValueBool() {
 		data.AutoOnboard = types.BoolValue(*rec.AutoOnboard)
 	}
 	if rec.InstallDoneAt == "" {
@@ -413,13 +439,12 @@ func (r *AWSOrganizationConnectResource) refreshSelection(ctx context.Context, r
 		} else if len(excluded) > 0 {
 			want = !inExcluded[a.AWSAccountID]
 		}
-		joined := len(included) > 0 && *a.Selected && !want && data.AutoOnboard.ValueBool()
-		if *a.Selected != want && !joined {
+		if *a.Selected != want {
 			changed = true
 		}
-		if *a.Selected && !joined {
+		if *a.Selected {
 			selected = append(selected, a.AWSAccountID)
-		} else if !*a.Selected {
+		} else {
 			unselected = append(unselected, a.AWSAccountID)
 		}
 	}
@@ -532,7 +557,11 @@ func (r *AWSOrganizationConnectResource) Update(ctx context.Context, req resourc
 	}
 	plan.RootID = state.RootID
 	planned := plan
-	r.save(ctx, &plan, &resp.Diagnostics)
+	r.save(ctx, &plan, saveParts{
+		folders:   !plan.OrganizationalUnitIDs.Equal(state.OrganizationalUnitIDs),
+		regions:   !plan.RealtimeRegions.Equal(state.RealtimeRegions),
+		selection: !plan.IncludedAccountIDs.Equal(state.IncludedAccountIDs) || !plan.ExcludedAccountIDs.Equal(state.ExcludedAccountIDs) || !plan.AutoOnboard.Equal(state.AutoOnboard),
+	}, &resp.Diagnostics)
 	// A planned (known) value must not change in apply.
 	if !planned.EffectiveOrganizationalUnitIDs.IsUnknown() {
 		plan.EffectiveOrganizationalUnitIDs = planned.EffectiveOrganizationalUnitIDs

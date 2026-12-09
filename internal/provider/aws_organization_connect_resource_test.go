@@ -219,6 +219,7 @@ func TestConnectExclusionsTickTheRest(t *testing.T) {
 	}
 }
 
+// included_account_ids is exact: auto_onboard is sent off even when it is on.
 func TestConnectInclusionsUntickTheRest(t *testing.T) {
 	seq := connectedSeq()
 	accountsSeq(seq, 2)
@@ -231,7 +232,7 @@ func TestConnectInclusionsUntickTheRest(t *testing.T) {
 	_, diags := doCreate(t, r, s, plan)
 	requireNoDiags(t, diags)
 
-	if got := jsonOf(t, f.bodyOf("saveSelection", 0)); got != `{"auto_onboard":true,"id":"o1","select_all":false,"ticked_account_ids":["111"],"unticked_account_ids":["222"]}` {
+	if got := jsonOf(t, f.bodyOf("saveSelection", 0)); got != `{"auto_onboard":false,"id":"o1","select_all":false,"ticked_account_ids":["111"],"unticked_account_ids":["222"]}` {
 		t.Errorf("saveSelection = %s", got)
 	}
 }
@@ -369,7 +370,7 @@ func TestConnectUpdateSavesWithoutWaiting(t *testing.T) {
 	state, diags := doUpdate(t, r, s, connectState(), plan)
 	requireNoDiags(t, diags)
 
-	want := "POST saveFolders,POST saveRealtimeRegions,POST saveSelection"
+	want := "POST saveFolders" // only the changed setting
 	if got := strings.Join(f.procedures(), ","); got != want {
 		t.Errorf("calls = %s, want %s", got, want)
 	}
@@ -618,7 +619,7 @@ func TestConnectReadRefreshesAccountChoice(t *testing.T) {
 		{"excluded 222 ticked in Stream", "true", true, nil, []string{"222", "333"}, "-", "333", true},
 		{"included matches (999 not a member)", "false", false, []string{"111", "222", "999"}, nil, "-", "-", false},
 		{"included 111 only, 222 ticked in Stream", "false", false, []string{"111"}, nil, "111,222", "-", false},
-		{"included with auto_onboard: later joiner 222 is no difference", "true", true, []string{"111"}, nil, "-", "-", true},
+		{"included is exact: 222 auto-onboarded is a difference", "true", true, []string{"111"}, nil, "111,222", "-", true},
 		{"auto_onboard turned off in Stream", "false", true, nil, []string{"333"}, "-", "-", false},
 	}
 	for _, tc := range cases {
@@ -668,5 +669,43 @@ func TestConnectReadSkipsAccountChoiceForLargeOrganizations(t *testing.T) {
 	getState(t, state, &got)
 	if len(got.ExcludedAccountIDs.Elements()) != 0 {
 		t.Errorf("excluded_account_ids = %v", got.ExcludedAccountIDs)
+	}
+}
+
+// An update of a setting other than the account choice sends nothing about the accounts, so accounts Stream
+// onboarded automatically stay scanned.
+func TestConnectUpdateSendsOnlyChangedSettings(t *testing.T) {
+	cases := []struct {
+		name string
+		edit func(*AWSOrganizationConnectResourceModel)
+		want string
+	}{
+		{"timeout only", func(m *AWSOrganizationConnectResourceModel) { m.TimeoutMinutes = types.Int64Value(90) }, ""},
+		{"realtime regions", func(m *AWSOrganizationConnectResourceModel) { m.RealtimeRegions = strList("us-east-1") }, "POST saveRealtimeRegions"},
+		{"auto_onboard", func(m *AWSOrganizationConnectResourceModel) { m.AutoOnboard = types.BoolValue(false) }, "POST saveSelection"},
+		{"excluded list", func(m *AWSOrganizationConnectResourceModel) { m.ExcludedAccountIDs = strList("222") }, "GET accounts,POST saveSelection"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			seq := connectedSeq()
+			delete(seq, "POST verify")
+			accountsSeq(seq, 2)
+			f, c := newOrgFake(t, seq)
+			r := NewAWSOrganizationConnectResource()
+			s := configured(t, r, c)
+			plan := connectState()
+			tc.edit(&plan)
+
+			state, diags := doUpdate(t, r, s, connectState(), plan)
+			requireNoDiags(t, diags)
+			if got := strings.Join(f.procedures(), ","); got != tc.want {
+				t.Errorf("calls = %q, want %q", got, tc.want)
+			}
+			var got AWSOrganizationConnectResourceModel
+			getState(t, state, &got)
+			if got.EffectiveOrganizationalUnitIDs.IsUnknown() || got.CollectorSkipAccountIDs.IsUnknown() {
+				t.Errorf("computed values unknown after apply: %+v", got)
+			}
+		})
 	}
 }
