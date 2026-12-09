@@ -44,6 +44,9 @@ type AWSAccountDataSourceModel struct {
 // accountWaitInterval is how often a missing account is looked up again while wait_minutes runs.
 var accountWaitInterval = 15 * time.Second
 
+// accountWaitUnit is the unit of wait_minutes (shorter in tests).
+var accountWaitUnit = time.Minute
+
 func (d *AWSAccountDataSource) Metadata(ctx context.Context, req datasource.MetadataRequest, resp *datasource.MetadataResponse) {
 	resp.TypeName = req.ProviderTypeName + "_aws_account"
 }
@@ -141,11 +144,21 @@ func (d *AWSAccountDataSource) Read(ctx context.Context, req datasource.ReadRequ
 			}
 		}`
 
-	deadline := time.Now().Add(time.Duration(data.WaitMinutes.ValueInt64()) * time.Minute)
+	deadline := time.Now().Add(time.Duration(data.WaitMinutes.ValueInt64()) * accountWaitUnit)
+	// With wait_minutes, no lookup runs past the deadline. Without it, one lookup with the caller's context.
+	lookupCtx := ctx
+	if data.WaitMinutes.ValueInt64() > 0 {
+		var cancel context.CancelFunc
+		lookupCtx, cancel = context.WithDeadline(ctx, deadline)
+		defer cancel()
+	}
 	accountFound := false
 	for {
-		res, err := d.client.DoRequestContext(ctx, query, nil)
+		res, err := d.client.DoRequestContext(lookupCtx, query, nil)
 
+		if err != nil && ctx.Err() == nil && lookupCtx.Err() != nil {
+			break // the wait ended during a lookup: the account is not found
+		}
 		if err != nil {
 			resp.Diagnostics.AddError("Client Error", fmt.Sprintf("Unable to get account, got error: %s", err))
 			return
@@ -180,6 +193,7 @@ func (d *AWSAccountDataSource) Read(ctx context.Context, req datasource.ReadRequ
 		case <-ctx.Done():
 			resp.Diagnostics.AddError("AWS account not found", "Stopped while waiting for the account.")
 			return
+		case <-lookupCtx.Done():
 		case <-time.After(accountWaitInterval):
 		}
 	}

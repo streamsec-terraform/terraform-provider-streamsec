@@ -231,6 +231,12 @@ func (r *AWSOrganizationResource) Read(ctx context.Context, req resource.ReadReq
 	if rec.RoleName != "" {
 		data.RoleName = types.StringValue(rec.RoleName)
 	}
+	// A change in Stream shows as a difference; null and empty are the same.
+	if rec.RegionsToSkip != nil && !sameStrings(setToStrings(ctx, data.RegionsToSkip, &resp.Diagnostics), *rec.RegionsToSkip) {
+		set, diags := types.SetValueFrom(ctx, types.StringType, *rec.RegionsToSkip)
+		resp.Diagnostics.Append(diags...)
+		data.RegionsToSkip = set
+	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
 }
 

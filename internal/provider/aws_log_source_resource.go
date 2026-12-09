@@ -181,7 +181,7 @@ func (r *AWSLogSourceResource) Schema(ctx context.Context, req resource.SchemaRe
 				PlanModifiers: replace,
 			},
 			"find_kms_key": schema.BoolAttribute{
-				Description: "Fill `kms_key_arn` from Stream's bucket check. When the bucket or account is known only at apply, the key is then unknown until apply. Set `false` to keep it null at plan (for example to decide a KMS grant at plan); the key then comes only from `kms_key_arn`. For `bucket`. Default `true`.",
+				Description: "Fill `kms_key_arn` from Stream's bucket check. When the bucket or account is known only at apply, the key is then unknown until apply. Set `false` to keep it null at plan (for example to decide a KMS grant at plan); the key then comes only from `kms_key_arn`. Known only at apply: the key is unknown at plan; if the bucket or account is also known only at apply, it is null, so the value must then turn out `false`. For `bucket`. Default `true`.",
 				Optional:    true,
 				Computed:    true,
 				Default:     booldefault.StaticBool(true),
@@ -410,7 +410,8 @@ func (r *AWSLogSourceResource) ModifyPlan(ctx context.Context, req resource.Modi
 		if configKey.IsNull() && sameBucket {
 			plan.KmsKeyArn = types.StringPointerValue(prior.KmsKeyArn)
 		} else if configKey.IsNull() {
-			// find_kms_key: unknown, so the plan made again at apply may fill it. Off: null, known at plan.
+			// find_kms_key on: unknown, so the plan made again at apply may fill it. Off or unknown: null, known
+			// at plan (the log-source module's KMS grant for_each needs it known on Terraform before 1.6).
 			plan.KmsKeyArn = types.StringNull()
 			if plan.FindKmsKey.ValueBool() {
 				plan.KmsKeyArn = types.StringUnknown()
@@ -436,6 +437,9 @@ func (r *AWSLogSourceResource) ModifyPlan(ctx context.Context, req resource.Modi
 		} else if configKey.IsNull() {
 			plan.KmsKeyArn = types.StringNull()
 			switch {
+			case plan.FindKmsKey.IsUnknown():
+				// Known only at apply: when on, the plan made again at apply fills the key.
+				plan.KmsKeyArn = types.StringUnknown()
 			case !plan.FindKmsKey.ValueBool():
 			case facts == nil || facts.Region == nil:
 				// The check failed or could not read the bucket: a check made again at apply may find a key.

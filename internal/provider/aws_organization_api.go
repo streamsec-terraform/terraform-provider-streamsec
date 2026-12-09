@@ -56,6 +56,7 @@ type orgRecord struct {
 	ScannedAccountCount     int64               `json:"scanned_account_count"`
 	TemplateUpdates         []orgTemplateUpdate `json:"template_updates"`
 	RemovingSince           string              `json:"removing_since"`
+	RegionsToSkip           *[]string           `json:"regions_to_skip"` // nil when the answer does not have it
 }
 
 type orgAccount struct {

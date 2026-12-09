@@ -915,6 +915,28 @@ func TestLogSourceModifyPlanFindKmsKeyOff(t *testing.T) {
 	}
 }
 
+// find_kms_key known only at apply. Known account: the key is unknown at plan, so a key found when the
+// flag turns out on does not break the plan made again at apply. Unknown account (the log-source module
+// with wait_for on Terraform before 1.6): null, so the module's KMS grant for_each stays known.
+func TestLogSourceModifyPlanFindKmsKeyUnknown(t *testing.T) {
+	for name, tc := range map[string]struct {
+		account     types.String
+		wantUnknown bool
+	}{"known account": {types.StringValue(lsStreamAccount), true}, "unknown account": {types.StringUnknown(), false}} {
+		t.Run(name, func(t *testing.T) {
+			plan := lsPlan("bucket")
+			plan.FindKmsKey = types.BoolUnknown()
+			plan.AccountID = tc.account
+			got, _, _ := runLogSourceModifyPlan(t, map[string][]fakeResponse{lsCheckKey: {
+				trpcOK(`{"region":"eu-west-1","aws_account_id":"123456789012","kms_key_arn":"` + lsKey + `","kms_from":"bucket"}`),
+			}}, plan, nil)
+			if got.KmsKeyArn.IsUnknown() != tc.wantUnknown || (!tc.wantUnknown && !got.KmsKeyArn.IsNull()) {
+				t.Errorf("kms_key_arn = %v, want unknown = %v", got.KmsKeyArn, tc.wantUnknown)
+			}
+		})
+	}
+}
+
 // An update of read, folders or eks_account regions also changes the stack parameters that carry them.
 func TestLogSourceModifyPlanStackInputs(t *testing.T) {
 	params := func(kv ...string) types.Map {

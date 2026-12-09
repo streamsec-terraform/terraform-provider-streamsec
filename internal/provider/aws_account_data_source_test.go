@@ -2,6 +2,8 @@ package provider
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -88,5 +90,29 @@ func TestAWSAccountDataSourceWaitsForTheAccount(t *testing.T) {
 	requireNoDiags(t, diags)
 	if got.ID.ValueString() != "acc-1" || len(f.procedures()) != 2 {
 		t.Errorf("id = %s, calls = %v", got.ID, f.procedures())
+	}
+}
+
+func TestAWSAccountDataSourceSlowLookupStopsAtTheDeadline(t *testing.T) {
+	oldUnit := accountWaitUnit
+	accountWaitUnit = 50 * time.Millisecond
+	t.Cleanup(func() { accountWaitUnit = oldUnit })
+	release := make(chan struct{})
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select { // slower than wait_minutes
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}))
+	t.Cleanup(func() { close(release); srv.Close() })
+	c := &client.Client{Host: srv.Listener.Addr().String(), Token: testToken, Workspace: testWorkspace, HTTPClient: srv.Client()}
+
+	start := time.Now()
+	_, diags := readAWSAccountWith(t, c, types.Int64Value(1))
+	if !diags.HasError() || diags.Errors()[0].Summary() != "AWS account not found" {
+		t.Fatalf("diags = %v", diags)
+	}
+	if took := time.Since(start); took > 2*time.Second {
+		t.Errorf("took %s, want about the 50ms deadline", took)
 	}
 }

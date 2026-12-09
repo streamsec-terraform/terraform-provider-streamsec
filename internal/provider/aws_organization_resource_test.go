@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
@@ -362,5 +363,41 @@ func TestOrgCreateFailedCleanupKeepsTheID(t *testing.T) {
 	getState(t, state, &got)
 	if got.ID.ValueString() != "o1" {
 		t.Errorf("id = %s, want o1 kept for the next apply", got.ID)
+	}
+}
+
+func TestOrgReadRefreshesRegionsToSkip(t *testing.T) {
+	cases := []struct {
+		name, remote string
+		state        types.Set
+		want         []string // nil: the state value is kept
+	}{
+		{"changed in Stream", `,"regions_to_skip":["eu-west-1"]`, types.SetValueMust(types.StringType, []attr.Value{types.StringValue("us-east-2")}), []string{"eu-west-1"}},
+		{"null and empty are the same", `,"regions_to_skip":[]`, types.SetNull(types.StringType), nil},
+		{"same in another order", `,"regions_to_skip":["b","a"]`, types.SetValueMust(types.StringType, []attr.Value{types.StringValue("a"), types.StringValue("b")}), nil},
+		{"not in the answer", ``, types.SetValueMust(types.StringType, []attr.Value{types.StringValue("a")}), nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, c := newOrgFake(t, map[string][]fakeResponse{"GET get": {trpcOK(`{"_id":"o1","status":"CONNECTED"` + tc.remote + `}`)}})
+			r := NewAWSOrganizationResource()
+			s := configured(t, r, c)
+			prior := orgState()
+			prior.RegionsToSkip = tc.state
+
+			state, diags := doRead(t, r, s, prior)
+			requireNoDiags(t, diags)
+			var got AWSOrganizationResourceModel
+			getState(t, state, &got)
+			if tc.want == nil {
+				if !got.RegionsToSkip.Equal(tc.state) {
+					t.Errorf("regions_to_skip = %s, want the state value %s", got.RegionsToSkip, tc.state)
+				}
+				return
+			}
+			if !sameStrings(setToStrings(context.Background(), got.RegionsToSkip, &diags), tc.want) {
+				t.Errorf("regions_to_skip = %s, want %v", got.RegionsToSkip, tc.want)
+			}
+		})
 	}
 }
