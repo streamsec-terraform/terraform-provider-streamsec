@@ -568,6 +568,12 @@ func (r *AWSOrganizationConnectResource) Update(ctx context.Context, req resourc
 		plan.EffectiveRealtimeRegions = planned.EffectiveRealtimeRegions
 		plan.CollectorSkipAccountIDs = planned.CollectorSkipAccountIDs
 	}
+	// Nothing saved (for example realtime_regions removed, which keeps the last saved regions): the last values.
+	if plan.EffectiveOrganizationalUnitIDs.IsUnknown() {
+		plan.EffectiveOrganizationalUnitIDs = state.EffectiveOrganizationalUnitIDs
+		plan.EffectiveRealtimeRegions = state.EffectiveRealtimeRegions
+		plan.CollectorSkipAccountIDs = state.CollectorSkipAccountIDs
+	}
 	if resp.Diagnostics.HasError() {
 		return
 	}

@@ -681,6 +681,12 @@ func TestConnectUpdateSendsOnlyChangedSettings(t *testing.T) {
 		want string
 	}{
 		{"timeout only", func(m *AWSOrganizationConnectResourceModel) { m.TimeoutMinutes = types.Int64Value(90) }, ""},
+		{"realtime regions removed (computed lists unknown in the plan)", func(m *AWSOrganizationConnectResourceModel) {
+			m.RealtimeRegions = types.ListNull(types.StringType)
+			m.EffectiveOrganizationalUnitIDs = types.ListUnknown(types.StringType)
+			m.EffectiveRealtimeRegions = types.ListUnknown(types.StringType)
+			m.CollectorSkipAccountIDs = types.ListUnknown(types.StringType)
+		}, ""},
 		{"realtime regions", func(m *AWSOrganizationConnectResourceModel) { m.RealtimeRegions = strList("us-east-1") }, "POST saveRealtimeRegions"},
 		{"auto_onboard", func(m *AWSOrganizationConnectResourceModel) { m.AutoOnboard = types.BoolValue(false) }, "POST saveSelection"},
 		{"excluded list", func(m *AWSOrganizationConnectResourceModel) { m.ExcludedAccountIDs = strList("222") }, "GET accounts,POST saveSelection"},
@@ -703,7 +709,7 @@ func TestConnectUpdateSendsOnlyChangedSettings(t *testing.T) {
 			}
 			var got AWSOrganizationConnectResourceModel
 			getState(t, state, &got)
-			if got.EffectiveOrganizationalUnitIDs.IsUnknown() || got.CollectorSkipAccountIDs.IsUnknown() {
+			if got.EffectiveOrganizationalUnitIDs.IsUnknown() || got.EffectiveRealtimeRegions.IsUnknown() || got.CollectorSkipAccountIDs.IsUnknown() {
 				t.Errorf("computed values unknown after apply: %+v", got)
 			}
 		})
