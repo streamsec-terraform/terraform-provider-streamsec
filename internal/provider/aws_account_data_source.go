@@ -157,7 +157,7 @@ func (d *AWSAccountDataSource) Read(ctx context.Context, req datasource.ReadRequ
 		res, err := d.client.DoRequestContext(lookupCtx, query, nil)
 
 		if err != nil && ctx.Err() == nil && lookupCtx.Err() != nil {
-			break // the wait ended during a lookup: the account is not found
+			break // the wait ended during a lookup: the last answer stands
 		}
 		if err != nil {
 			resp.Diagnostics.AddError("Client Error", fmt.Sprintf("Unable to get account, got error: %s", err))
@@ -165,6 +165,7 @@ func (d *AWSAccountDataSource) Read(ctx context.Context, req datasource.ReadRequ
 		}
 
 		accounts, _ := res["accounts"].([]interface{})
+		accountFound = false // each answer on its own: an account removed during the wait is not found
 
 		for _, acc := range accounts {
 			account, _ := acc.(map[string]interface{})

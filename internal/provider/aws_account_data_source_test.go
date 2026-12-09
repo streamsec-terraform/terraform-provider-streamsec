@@ -157,3 +157,18 @@ func TestAWSAccountDataSourceWaitEndsWithoutToken(t *testing.T) {
 		t.Errorf("got = %+v", got)
 	}
 }
+
+// An account seen without its token and then removed during the wait is not found at the end.
+func TestAWSAccountDataSourceAccountRemovedDuringWait(t *testing.T) {
+	oldUnit, oldInterval := accountWaitUnit, accountWaitInterval
+	accountWaitUnit, accountWaitInterval = 30*time.Millisecond, time.Millisecond
+	t.Cleanup(func() { accountWaitUnit, accountWaitInterval = oldUnit, oldInterval })
+	_, c := newOrgFake(t, map[string][]fakeResponse{"POST /graphql": {
+		accountsAnswer(`[{"_id":"acc-1","cloud_account_id":"123456789012","status":"PENDING","lightlytics_collection_token":null}]`),
+		accountsAnswer(`[]`),
+	}})
+	_, diags := readAWSAccountWith(t, c, types.Int64Value(1))
+	if !diags.HasError() || diags.Errors()[0].Summary() != "AWS account not found" {
+		t.Fatalf("diags = %v", diags)
+	}
+}
