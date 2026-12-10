@@ -344,6 +344,11 @@ func (r *AWSOrganizationConnectResource) save(ctx context.Context, data *AWSOrga
 	if diags.HasError() {
 		return
 	}
+	if len(included) > 0 && len(excluded) > 0 {
+		// ValidateConfig misses lists known only at apply: checked again before any save.
+		diags.AddError("Conflicting account lists", "Set either included_account_ids or excluded_account_ids, not both.")
+		return
+	}
 	var rec orgRecord
 	var err error
 	saved := false

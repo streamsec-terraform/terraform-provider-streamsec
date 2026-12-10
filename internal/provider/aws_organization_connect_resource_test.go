@@ -770,3 +770,22 @@ func TestConnectValidateConfigRefusesAutoOnboardWithIncludedList(t *testing.T) {
 		t.Fatalf("diags = %v", resp.Diagnostics)
 	}
 }
+
+// Lists known only at apply skip ValidateConfig: both set is refused before any setting is saved.
+func TestConnectRefusesBothListsBeforeSaving(t *testing.T) {
+	seq := connectedSeq()
+	accountsSeq(seq, 2)
+	f, c := newOrgFake(t, seq)
+	r := NewAWSOrganizationConnectResource()
+	s := configured(t, r, c)
+	plan := connectPlan()
+	plan.IncludedAccountIDs = strList("111")
+	plan.ExcludedAccountIDs = strList("222")
+	_, diags := doCreate(t, r, s, plan)
+	requireError(t, diags, "not both")
+	for _, p := range f.procedures() {
+		if strings.HasPrefix(p, "POST save") {
+			t.Errorf("calls = %v", f.procedures())
+		}
+	}
+}
