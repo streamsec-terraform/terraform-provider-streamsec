@@ -12,6 +12,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework-validators/int64validator"
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
+	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/int64default"
@@ -22,6 +23,7 @@ import (
 )
 
 var _ resource.Resource = &AWSOrganizationInstallAckResource{}
+var _ resource.ResourceWithValidateConfig = &AWSOrganizationInstallAckResource{}
 
 func NewAWSOrganizationInstallAckResource() resource.Resource {
 	return &AWSOrganizationInstallAckResource{}
@@ -136,6 +138,16 @@ func (r *AWSOrganizationInstallAckResource) Configure(ctx context.Context, req r
 	r.client = c
 }
 
+func (r *AWSOrganizationInstallAckResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
+	var included, excluded types.List
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("included_account_ids"), &included)...)
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("excluded_account_ids"), &excluded)...)
+	if !resp.Diagnostics.HasError() && len(included.Elements()) > 0 && len(excluded.Elements()) > 0 {
+		resp.Diagnostics.AddAttributeError(path.Root("excluded_account_ids"), "Conflicting account lists",
+			"Set either included_account_ids or excluded_account_ids, not both.")
+	}
+}
+
 // setCounts copies the counts and template updates of a record into the model.
 func (m *AWSOrganizationInstallAckResourceModel) setCounts(rec orgRecord, diags *diag.Diagnostics) {
 	m.MemberCount = types.Int64Value(rec.MemberCount)
@@ -160,6 +172,17 @@ func (r *AWSOrganizationInstallAckResource) wait(ctx context.Context, data *AWSO
 	id := data.OrganizationID.ValueString()
 	timeout := time.Duration(data.TimeoutMinutes.ValueInt64()) * orgTimeoutUnit
 	deadline := time.Now().Add(timeout)
+	// Checked before any call, so a wrong configuration changes nothing (the lists may be known only at apply).
+	included := listToStrings(ctx, data.IncludedAccountIDs, diags)
+	excluded := listToStrings(ctx, data.ExcludedAccountIDs, diags)
+	if diags.HasError() {
+		return
+	}
+	if len(included) > 0 && len(excluded) > 0 {
+		diags.AddError("Conflicting account lists", "Set either included_account_ids or excluded_account_ids, not both.")
+		return
+	}
+	limited := len(included) > 0 || len(excluded) > 0
 
 	var last orgRecord
 	var verifyRetry streamRetry
@@ -208,16 +231,6 @@ func (r *AWSOrganizationInstallAckResource) wait(ctx context.Context, data *AWSO
 		diags.AddError("Error applying the pending change", fmt.Sprintf("organization %s: %s", id, err))
 		return
 	}
-	included := listToStrings(ctx, data.IncludedAccountIDs, diags)
-	excluded := listToStrings(ctx, data.ExcludedAccountIDs, diags)
-	if diags.HasError() {
-		return
-	}
-	if len(included) > 0 && len(excluded) > 0 {
-		diags.AddError("Conflicting account lists", "Set either included_account_ids or excluded_account_ids, not both.")
-		return
-	}
-	limited := len(included) > 0 || len(excluded) > 0
 	if err != nil && limited {
 		// Stream selects the added OU's accounts when it applies the change later: an error, so the next apply
 		// runs this again (the state keeps the old hash).
@@ -246,7 +259,18 @@ func (r *AWSOrganizationInstallAckResource) wait(ctx context.Context, data *AWSO
 		connect := AWSOrganizationConnectResource{client: r.client}
 		_, unticked, _, _, serr := connect.selection(ctx, id, included, excluded)
 		if serr == nil {
-			_, serr = api.saveSelection(ctx, id, nil, unticked, data.AutoOnboard.ValueBool() && len(included) == 0, false)
+			// auto_onboard unset: keep the organization's setting (included_account_ids always sends false).
+			auto := data.AutoOnboard.ValueBool()
+			if data.AutoOnboard.IsNull() && len(included) == 0 {
+				if got.AutoOnboard == nil {
+					serr = fmt.Errorf("Stream did not return auto_onboard: set auto_onboard")
+				} else {
+					auto = *got.AutoOnboard
+				}
+			}
+			if serr == nil {
+				_, serr = api.saveSelection(ctx, id, nil, unticked, auto && len(included) == 0, false)
+			}
 		}
 		if serr != nil {
 			diags.AddError("Error saving the account selection", fmt.Sprintf("organization %s: %s", id, serr))

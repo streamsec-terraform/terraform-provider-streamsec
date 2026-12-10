@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/hashicorp/terraform-plugin-framework/resource"
+	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 )
 
@@ -400,15 +402,53 @@ func TestInstallAckPendingAtTimeoutWithListErrors(t *testing.T) {
 }
 
 func TestInstallAckRefusesBothLists(t *testing.T) {
-	_, c := newOrgFake(t, map[string][]fakeResponse{
-		"POST verify": {trpcOK(doneRecord)},
-		"GET get":     {trpcOK(`{"_id":"o1"}`)},
-		"POST sync":   {trpcOK(`{"started":false}`)},
-	})
+	f, c := newOrgFake(t, nil)
 	r := NewAWSOrganizationInstallAckResource()
 	s := configured(t, r, c)
 	plan := ackPlan()
 	plan.IncludedAccountIDs, plan.ExcludedAccountIDs, plan.AutoOnboard = strList("111"), strList("222"), types.BoolValue(false)
+	resp := &resource.ValidateConfigResponse{}
+	r.(resource.ResourceWithValidateConfig).ValidateConfig(context.Background(), resource.ValidateConfigRequest{Config: tfsdk.Config{Schema: s, Raw: planOf(t, s, plan).Raw}}, resp)
+	if !resp.Diagnostics.HasError() || resp.Diagnostics.Errors()[0].Summary() != "Conflicting account lists" {
+		t.Fatalf("validate diags = %v", resp.Diagnostics)
+	}
+	// Known only at apply: refused before any call.
 	_, diags := doCreate(t, r, s, plan)
 	requireError(t, diags, "not both")
+	if len(f.procedures()) != 0 {
+		t.Errorf("calls = %v", f.procedures())
+	}
+}
+
+// auto_onboard unset with excluded_account_ids keeps the organization's setting.
+func TestInstallAckKeepsTheOrganizationAutoOnboard(t *testing.T) {
+	for _, tc := range []struct {
+		get, want string
+		ok        bool
+	}{
+		{`{"_id":"o1","member_count":3,"auto_onboard":true}`, `"auto_onboard":true`, true},
+		{`{"_id":"o1","member_count":3,"auto_onboard":false}`, `"auto_onboard":false`, true},
+		{`{"_id":"o1","member_count":3}`, "", false},
+	} {
+		f, c := newOrgFake(t, map[string][]fakeResponse{
+			"POST verify":        {trpcOK(doneRecord)},
+			"GET get":            {trpcOK(`{"_id":"o1",` + pendingJSON + `}`), trpcOK(tc.get)},
+			"POST sync":          {trpcOK(`{"started":true}`)},
+			"GET accounts":       {trpcOK(`{"results":[{"aws_account_id":"111"},{"aws_account_id":"222"}],"total":2,"current":2}`)},
+			"POST saveSelection": {trpcOK(savedRecord)},
+		})
+		r := NewAWSOrganizationInstallAckResource()
+		s := configured(t, r, c)
+		plan := ackPlan()
+		plan.ExcludedAccountIDs = strList("222")
+		_, diags := doCreate(t, r, s, plan)
+		if !tc.ok {
+			requireError(t, diags, "auto_onboard")
+			continue
+		}
+		requireNoDiags(t, diags)
+		if got := jsonOf(t, f.bodyOf("saveSelection", 0)); !strings.Contains(got, tc.want) {
+			t.Errorf("saveSelection = %s, want %s", got, tc.want)
+		}
+	}
 }
