@@ -323,34 +323,63 @@ func TestInstallAckSyncFailuresCountedAfterGetSuccess(t *testing.T) {
 	}
 }
 
-// Stream selects an added OU's accounts when the pending change is applied: with the choice set, the ack sends
-// it again after that (included_account_ids is exact).
-func TestInstallAckSendsTheAccountChoiceAfterThePendingChange(t *testing.T) {
+// Stream selects an added OU's accounts when the pending change is applied: with a list set, the ack unselects
+// again the accounts the list leaves out, and selects nothing.
+func TestInstallAckUnselectsAfterThePendingChange(t *testing.T) {
+	cases := []struct {
+		name               string
+		included, excluded types.List
+		auto               bool
+		want               string
+	}{
+		{"included", strList("111"), strList(), true, `{"auto_onboard":false,"id":"o1","select_all":false,"ticked_account_ids":[],"unticked_account_ids":["222"]}`},
+		{"excluded", strList(), strList("222"), true, `{"auto_onboard":true,"id":"o1","select_all":false,"ticked_account_ids":[],"unticked_account_ids":["222"]}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f, c := newOrgFake(t, map[string][]fakeResponse{
+				"POST verify":        {trpcOK(doneRecord)},
+				"GET get":            {trpcOK(`{"_id":"o1",` + pendingJSON + `}`), trpcOK(`{"_id":"o1","member_count":3}`)},
+				"POST sync":          {trpcOK(`{"started":true}`)},
+				"GET accounts":       {trpcOK(`{"results":[{"aws_account_id":"111"},{"aws_account_id":"222"}],"total":2,"current":2}`)},
+				"POST saveSelection": {trpcOK(savedRecord)},
+			})
+			r := NewAWSOrganizationInstallAckResource()
+			s := configured(t, r, c)
+			plan := ackPlan()
+			plan.IncludedAccountIDs, plan.ExcludedAccountIDs, plan.AutoOnboard = tc.included, tc.excluded, types.BoolValue(tc.auto)
+			_, diags := doCreate(t, r, s, plan)
+			requireNoDiags(t, diags)
+			if got := strings.Join(f.procedures(), ","); got != "POST verify,GET get,POST sync,GET get,GET accounts,POST saveSelection" {
+				t.Errorf("calls = %s", got)
+			}
+			if got := jsonOf(t, f.bodyOf("saveSelection", 0)); got != tc.want {
+				t.Errorf("saveSelection = %s", got)
+			}
+		})
+	}
+}
+
+// Without a list there is nothing to unselect: no account choice is sent (no select_all on an unrelated update).
+func TestInstallAckWithoutListsSendsNoAccountChoice(t *testing.T) {
 	f, c := newOrgFake(t, map[string][]fakeResponse{
-		"POST verify":        {trpcOK(doneRecord)},
-		"GET get":            {trpcOK(`{"_id":"o1",` + pendingJSON + `}`), trpcOK(`{"_id":"o1","member_count":3}`)},
-		"POST sync":          {trpcOK(`{"started":true}`)},
-		"GET accounts":       {trpcOK(`{"results":[{"aws_account_id":"111"},{"aws_account_id":"222"}],"total":2,"current":2}`)},
-		"POST saveSelection": {trpcOK(savedRecord)},
+		"POST verify": {trpcOK(doneRecord)},
+		"GET get":     {trpcOK(`{"_id":"o1","member_count":3}`), trpcOK(`{"_id":"o1","member_count":3}`)},
+		"POST sync":   {trpcOK(`{"started":false}`)},
 	})
 	r := NewAWSOrganizationInstallAckResource()
 	s := configured(t, r, c)
 	plan := ackPlan()
-	plan.IncludedAccountIDs = strList("111")
-	plan.ExcludedAccountIDs = strList()
-	plan.AutoOnboard = types.BoolValue(false)
+	plan.IncludedAccountIDs, plan.ExcludedAccountIDs, plan.AutoOnboard = strList(), strList(), types.BoolValue(false)
 	_, diags := doCreate(t, r, s, plan)
 	requireNoDiags(t, diags)
-	if got := strings.Join(f.procedures(), ","); got != "POST verify,GET get,POST sync,GET get,GET accounts,POST saveSelection" {
+	if got := strings.Join(f.procedures(), ","); got != "POST verify,GET get,POST sync,GET get" {
 		t.Errorf("calls = %s", got)
-	}
-	if got := jsonOf(t, f.bodyOf("saveSelection", 0)); got != `{"auto_onboard":false,"id":"o1","select_all":false,"ticked_account_ids":["111"],"unticked_account_ids":["222"]}` {
-		t.Errorf("saveSelection = %s", got)
 	}
 }
 
-// A change still pending at the timeout is applied later, so the choice is not sent (it would not hold).
-func TestInstallAckPendingAtTimeoutSendsNoAccountChoice(t *testing.T) {
+// With a list, a change still pending at the timeout is an error: Stream selects the added OU's accounts later.
+func TestInstallAckPendingAtTimeoutWithListErrors(t *testing.T) {
 	f, c := newOrgFake(t, map[string][]fakeResponse{
 		"POST verify": {trpcOK(doneRecord)},
 		"GET get":     {trpcOK(`{"_id":"o1",` + pendingJSON + `}`)},
@@ -360,14 +389,26 @@ func TestInstallAckPendingAtTimeoutSendsNoAccountChoice(t *testing.T) {
 	s := configured(t, r, c)
 	plan := ackPlan()
 	plan.TimeoutMinutes = types.Int64Value(3)
-	plan.AutoOnboard = types.BoolValue(true)
+	plan.IncludedAccountIDs, plan.AutoOnboard = strList("111"), types.BoolValue(false)
 	_, diags := doCreate(t, r, s, plan)
-	if diags.HasError() || len(diags.Warnings()) != 1 {
-		t.Fatalf("diagnostics: %s", diagsText(diags))
-	}
+	requireError(t, diags, "o1", "still has a pending change", "Apply again")
 	for _, p := range f.procedures() {
 		if p == "POST saveSelection" {
 			t.Errorf("calls = %v", f.procedures())
 		}
 	}
+}
+
+func TestInstallAckRefusesBothLists(t *testing.T) {
+	_, c := newOrgFake(t, map[string][]fakeResponse{
+		"POST verify": {trpcOK(doneRecord)},
+		"GET get":     {trpcOK(`{"_id":"o1"}`)},
+		"POST sync":   {trpcOK(`{"started":false}`)},
+	})
+	r := NewAWSOrganizationInstallAckResource()
+	s := configured(t, r, c)
+	plan := ackPlan()
+	plan.IncludedAccountIDs, plan.ExcludedAccountIDs, plan.AutoOnboard = strList("111"), strList("222"), types.BoolValue(false)
+	_, diags := doCreate(t, r, s, plan)
+	requireError(t, diags, "not both")
 }

@@ -86,7 +86,7 @@ func (r *AWSOrganizationInstallAckResource) Schema(ctx context.Context, req reso
 				Validators:  []validator.Int64{int64validator.AtLeast(1)},
 			},
 			"auto_onboard": schema.BoolAttribute{
-				Description: "Set it, with `included_account_ids` and `excluded_account_ids`, to the values of `streamsec_aws_organization_connect`: the account choice is then sent again after the pending change. Stream selects every account an added organizational unit brings, whatever the choice says.",
+				Description: "Set it, with `included_account_ids` and `excluded_account_ids`, to the values of `streamsec_aws_organization_connect`. Stream selects every account an added organizational unit brings, whatever the lists say: with a list set, the accounts it leaves out are unselected again after the pending change.",
 				Optional:    true,
 			},
 			"included_account_ids": schema.ListAttribute{
@@ -208,17 +208,22 @@ func (r *AWSOrganizationInstallAckResource) wait(ctx context.Context, data *AWSO
 		diags.AddError("Error applying the pending change", fmt.Sprintf("organization %s: %s", id, err))
 		return
 	}
-	if err == nil && !data.AutoOnboard.IsNull() {
-		// The pending change is applied: an added OU's accounts are now selected, so the choice goes again.
-		included := listToStrings(ctx, data.IncludedAccountIDs, diags)
-		excluded := listToStrings(ctx, data.ExcludedAccountIDs, diags)
-		if diags.HasError() {
-			return
-		}
-		connect := AWSOrganizationConnectResource{client: r.client}
-		if _, serr := connect.saveSelection(ctx, id, included, excluded, data.AutoOnboard.ValueBool(), diags); serr != nil {
-			return
-		}
+	included := listToStrings(ctx, data.IncludedAccountIDs, diags)
+	excluded := listToStrings(ctx, data.ExcludedAccountIDs, diags)
+	if diags.HasError() {
+		return
+	}
+	if len(included) > 0 && len(excluded) > 0 {
+		diags.AddError("Conflicting account lists", "Set either included_account_ids or excluded_account_ids, not both.")
+		return
+	}
+	limited := len(included) > 0 || len(excluded) > 0
+	if err != nil && limited {
+		// Stream selects the added OU's accounts when it applies the change later: an error, so the next apply
+		// runs this again (the state keeps the old hash).
+		diags.AddError("A change is still pending",
+			fmt.Sprintf("organization %s still has a pending change after %s. Apply again to unselect the accounts the account lists leave out.", id, timeout))
+		return
 	}
 	if err != nil {
 		diags.AddWarning("A change is still pending",
@@ -233,6 +238,19 @@ func (r *AWSOrganizationInstallAckResource) wait(ctx context.Context, data *AWSO
 			diags.AddWarning("Could not refresh the organization", fmt.Sprintf("organization %s: %s", id, gerr))
 		} else {
 			got = refreshed
+		}
+	}
+	if limited {
+		// The change is applied, and Stream selected every account an added OU brings: unselect again the
+		// accounts the lists leave out. Only unselect, so an account that joined with auto_onboard off stays out.
+		connect := AWSOrganizationConnectResource{client: r.client}
+		_, unticked, _, _, serr := connect.selection(ctx, id, included, excluded)
+		if serr == nil {
+			_, serr = api.saveSelection(ctx, id, nil, unticked, data.AutoOnboard.ValueBool() && len(included) == 0, false)
+		}
+		if serr != nil {
+			diags.AddError("Error saving the account selection", fmt.Sprintf("organization %s: %s", id, serr))
+			return
 		}
 	}
 	data.setCounts(got, diags)
