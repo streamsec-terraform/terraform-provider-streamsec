@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"terraform-provider-streamsec/internal/client"
 	"terraform-provider-streamsec/internal/utils"
+	"time"
 
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
 	"github.com/hashicorp/terraform-plugin-framework/datasource/schema"
@@ -37,7 +38,14 @@ type AWSAccountDataSourceModel struct {
 	ExternalID               types.String `tfsdk:"external_id"`
 	StreamSecCollectionToken types.String `tfsdk:"streamsec_collection_token"`
 	AccountAuthToken         types.String `tfsdk:"account_auth_token"`
+	WaitMinutes              types.Int64  `tfsdk:"wait_minutes"`
 }
+
+// accountWaitInterval is how often a missing account is looked up again while wait_minutes runs.
+var accountWaitInterval = 15 * time.Second
+
+// accountWaitUnit is the unit of wait_minutes (shorter in tests).
+var accountWaitUnit = time.Minute
 
 func (d *AWSAccountDataSource) Metadata(ctx context.Context, req datasource.MetadataRequest, resp *datasource.MetadataResponse) {
 	resp.TypeName = req.ProviderTypeName + "_aws_account"
@@ -52,6 +60,10 @@ func (d *AWSAccountDataSource) Schema(ctx context.Context, req datasource.Schema
 			"cloud_account_id": schema.StringAttribute{
 				MarkdownDescription: "aws account id",
 				Required:            true,
+			},
+			"wait_minutes": schema.Int64Attribute{
+				MarkdownDescription: "Minutes to wait for the account to appear in Stream, for example while an organization onboarding adds its accounts. Default 0.",
+				Optional:            true,
 			},
 			"id": schema.StringAttribute{
 				MarkdownDescription: "The internal ID of the account.",
@@ -132,37 +144,67 @@ func (d *AWSAccountDataSource) Read(ctx context.Context, req datasource.ReadRequ
 			}
 		}`
 
-	res, err := d.client.DoRequest(query, nil)
-
-	if err != nil {
-		resp.Diagnostics.AddError("Client Error", fmt.Sprintf("Unable to get account, got error: %s", err))
-		return
+	deadline := time.Now().Add(time.Duration(data.WaitMinutes.ValueInt64()) * accountWaitUnit)
+	// With wait_minutes, no lookup runs past the deadline. Without it, one lookup with the caller's context.
+	lookupCtx := ctx
+	if data.WaitMinutes.ValueInt64() > 0 {
+		var cancel context.CancelFunc
+		lookupCtx, cancel = context.WithDeadline(ctx, deadline)
+		defer cancel()
 	}
-
-	accounts := res["accounts"].([]interface{})
 	accountFound := false
+	for {
+		res, err := d.client.DoRequestContext(lookupCtx, query, nil)
 
-	for _, acc := range accounts {
+		if err != nil && ctx.Err() == nil && lookupCtx.Err() != nil {
+			break // the wait ended during a lookup: the last answer stands
+		}
+		if err != nil {
+			resp.Diagnostics.AddError("Client Error", fmt.Sprintf("Unable to get account, got error: %s", err))
+			return
+		}
 
-		account := acc.(map[string]interface{})
-		if account["cloud_account_id"].(string) == data.CloudAccountID.ValueString() {
-			if account["status"].(string) == "DELETING" {
-				resp.Diagnostics.AddError("Resource status is DELETING", fmt.Sprintf("Account with cloud_account_id: %s is being deleted.", data.CloudAccountID.ValueString()))
+		accounts, _ := res["accounts"].([]interface{})
+		accountFound = false // each answer on its own: an account removed during the wait is not found
+
+		for _, acc := range accounts {
+			account, _ := acc.(map[string]interface{})
+			if cloudID, _ := account["cloud_account_id"].(string); cloudID != data.CloudAccountID.ValueString() {
+				continue
+			}
+			if status, _ := account["status"].(string); status == "DELETING" {
+				resp.Diagnostics.AddError("Resource status is DELETING", fmt.Sprintf("Stream is removing AWS account %s, for example because an organization no longer scans it (included_account_ids, excluded_account_ids, exclude_account_tags). Log sources of this account need it scanned.", data.CloudAccountID.ValueString()))
 				return
 			}
-			data.ID = types.StringValue(account["_id"].(string))
-			data.DisplayName = types.StringValue(account["display_name"].(string))
-			data.CloudRegions = utils.ConvertInterfaceToTypesList(account["cloud_regions"].([]interface{}))
-			data.TemplateURL = types.StringValue(account["template_url"].(string))
-			data.ExternalID = types.StringValue(account["external_id"].(string))
-			data.StreamSecCollectionToken = types.StringValue(account["lightlytics_collection_token"].(string))
-			data.AccountAuthToken = types.StringValue(account["account_auth_token"].(string))
+			// Fields can be null, for example template_url on an account added through an organization.
+			data.ID = accountString(account["_id"])
+			data.DisplayName = accountString(account["display_name"])
+			regions, _ := account["cloud_regions"].([]interface{})
+			data.CloudRegions = utils.ConvertInterfaceToTypesList(regions)
+			data.TemplateURL = accountString(account["template_url"])
+			data.ExternalID = accountString(account["external_id"])
+			data.StreamSecCollectionToken = accountString(account["lightlytics_collection_token"])
+			data.AccountAuthToken = accountString(account["account_auth_token"])
 			accountFound = true
+		}
+		// With wait_minutes, also wait for the collection token: an account an organization just added gets it
+		// a little later, and a log source of the account needs it.
+		ready := accountFound && (data.WaitMinutes.ValueInt64() <= 0 || data.StreamSecCollectionToken.ValueString() != "")
+		if ready || !time.Now().Before(deadline) {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			resp.Diagnostics.AddError("AWS account not found", "Stopped while waiting for the account.")
+			return
+		case <-lookupCtx.Done():
+		case <-time.After(accountWaitInterval):
 		}
 	}
 
 	if !accountFound {
-		resp.State.RemoveResource(ctx)
+		resp.Diagnostics.AddError("AWS account not found",
+			fmt.Sprintf("AWS account %s is not in this Stream Security workspace. Connect it first; in the same root, set wait_for on the module.", data.CloudAccountID.ValueString()))
 		return
 	}
 
@@ -174,4 +216,12 @@ func (d *AWSAccountDataSource) Read(ctx context.Context, req datasource.ReadRequ
 
 	// Save data into Terraform state
 	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
+}
+
+// accountString is the string value, or null when the API gives null.
+func accountString(v interface{}) types.String {
+	if s, ok := v.(string); ok {
+		return types.StringValue(s)
+	}
+	return types.StringNull()
 }
