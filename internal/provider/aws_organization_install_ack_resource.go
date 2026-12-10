@@ -40,6 +40,9 @@ type AWSOrganizationInstallAckResourceModel struct {
 	MemberCount           types.Int64  `tfsdk:"member_count"`
 	ScannedAccountCount   types.Int64  `tfsdk:"scanned_account_count"`
 	TemplateUpdates       types.List   `tfsdk:"template_updates"`
+	IncludedAccountIDs    types.List   `tfsdk:"included_account_ids"`
+	ExcludedAccountIDs    types.List   `tfsdk:"excluded_account_ids"`
+	AutoOnboard           types.Bool   `tfsdk:"auto_onboard"`
 }
 
 var templateUpdateType = types.ObjectType{AttrTypes: map[string]attr.Type{
@@ -81,6 +84,20 @@ func (r *AWSOrganizationInstallAckResource) Schema(ctx context.Context, req reso
 				Computed:    true,
 				Default:     int64default.StaticInt64(60),
 				Validators:  []validator.Int64{int64validator.AtLeast(1)},
+			},
+			"auto_onboard": schema.BoolAttribute{
+				Description: "Set it, with `included_account_ids` and `excluded_account_ids`, to the values of `streamsec_aws_organization_connect`: the account choice is then sent again after the pending change. Stream selects every account an added organizational unit brings, whatever the choice says.",
+				Optional:    true,
+			},
+			"included_account_ids": schema.ListAttribute{
+				Description: "See `auto_onboard`.",
+				Optional:    true,
+				ElementType: types.StringType,
+			},
+			"excluded_account_ids": schema.ListAttribute{
+				Description: "See `auto_onboard`.",
+				Optional:    true,
+				ElementType: types.StringType,
 			},
 			"member_count": schema.Int64Attribute{
 				Description: "The number of member accounts in the AWS organization.",
@@ -190,6 +207,18 @@ func (r *AWSOrganizationInstallAckResource) wait(ctx context.Context, data *AWSO
 	if err != nil && (hard || ctx.Err() != nil) {
 		diags.AddError("Error applying the pending change", fmt.Sprintf("organization %s: %s", id, err))
 		return
+	}
+	if err == nil && !data.AutoOnboard.IsNull() {
+		// The pending change is applied: an added OU's accounts are now selected, so the choice goes again.
+		included := listToStrings(ctx, data.IncludedAccountIDs, diags)
+		excluded := listToStrings(ctx, data.ExcludedAccountIDs, diags)
+		if diags.HasError() {
+			return
+		}
+		connect := AWSOrganizationConnectResource{client: r.client}
+		if _, serr := connect.saveSelection(ctx, id, included, excluded, data.AutoOnboard.ValueBool(), diags); serr != nil {
+			return
+		}
 	}
 	if err != nil {
 		diags.AddWarning("A change is still pending",

@@ -17,6 +17,9 @@ func ackPlan() AWSOrganizationInstallAckResourceModel {
 		MemberCount:           types.Int64Unknown(),
 		ScannedAccountCount:   types.Int64Unknown(),
 		TemplateUpdates:       types.ListUnknown(templateUpdateType),
+		IncludedAccountIDs:    types.ListNull(types.StringType),
+		ExcludedAccountIDs:    types.ListNull(types.StringType),
+		AutoOnboard:           types.BoolNull(),
 	}
 }
 
@@ -317,5 +320,54 @@ func TestInstallAckSyncFailuresCountedAfterGetSuccess(t *testing.T) {
 	}
 	if syncs != 3 {
 		t.Errorf("sync calls = %d, want 3: %v", syncs, f.procedures())
+	}
+}
+
+// Stream selects an added OU's accounts when the pending change is applied: with the choice set, the ack sends
+// it again after that (included_account_ids is exact).
+func TestInstallAckSendsTheAccountChoiceAfterThePendingChange(t *testing.T) {
+	f, c := newOrgFake(t, map[string][]fakeResponse{
+		"POST verify":        {trpcOK(doneRecord)},
+		"GET get":            {trpcOK(`{"_id":"o1",` + pendingJSON + `}`), trpcOK(`{"_id":"o1","member_count":3}`)},
+		"POST sync":          {trpcOK(`{"started":true}`)},
+		"GET accounts":       {trpcOK(`{"results":[{"aws_account_id":"111"},{"aws_account_id":"222"}],"total":2,"current":2}`)},
+		"POST saveSelection": {trpcOK(savedRecord)},
+	})
+	r := NewAWSOrganizationInstallAckResource()
+	s := configured(t, r, c)
+	plan := ackPlan()
+	plan.IncludedAccountIDs = strList("111")
+	plan.ExcludedAccountIDs = strList()
+	plan.AutoOnboard = types.BoolValue(false)
+	_, diags := doCreate(t, r, s, plan)
+	requireNoDiags(t, diags)
+	if got := strings.Join(f.procedures(), ","); got != "POST verify,GET get,POST sync,GET get,GET accounts,POST saveSelection" {
+		t.Errorf("calls = %s", got)
+	}
+	if got := jsonOf(t, f.bodyOf("saveSelection", 0)); got != `{"auto_onboard":false,"id":"o1","select_all":false,"ticked_account_ids":["111"],"unticked_account_ids":["222"]}` {
+		t.Errorf("saveSelection = %s", got)
+	}
+}
+
+// A change still pending at the timeout is applied later, so the choice is not sent (it would not hold).
+func TestInstallAckPendingAtTimeoutSendsNoAccountChoice(t *testing.T) {
+	f, c := newOrgFake(t, map[string][]fakeResponse{
+		"POST verify": {trpcOK(doneRecord)},
+		"GET get":     {trpcOK(`{"_id":"o1",` + pendingJSON + `}`)},
+		"POST sync":   {trpcOK(`{"started":true}`)},
+	})
+	r := NewAWSOrganizationInstallAckResource()
+	s := configured(t, r, c)
+	plan := ackPlan()
+	plan.TimeoutMinutes = types.Int64Value(3)
+	plan.AutoOnboard = types.BoolValue(true)
+	_, diags := doCreate(t, r, s, plan)
+	if diags.HasError() || len(diags.Warnings()) != 1 {
+		t.Fatalf("diagnostics: %s", diagsText(diags))
+	}
+	for _, p := range f.procedures() {
+		if p == "POST saveSelection" {
+			t.Errorf("calls = %v", f.procedures())
+		}
 	}
 }

@@ -34,6 +34,9 @@ resource "streamsec_aws_organization_install_ack" "main" {
 
 ### Optional
 
+- `auto_onboard` (Boolean) Set it, with `included_account_ids` and `excluded_account_ids`, to the values of `streamsec_aws_organization_connect`: the account choice is then sent again after the pending change. Stream selects every account an added organizational unit brings, whatever the choice says.
+- `excluded_account_ids` (List of String) See `auto_onboard`.
+- `included_account_ids` (List of String) See `auto_onboard`.
 - `timeout_minutes` (Number) Minutes to wait for the install and for a pending change.
 
 ### Read-Only
