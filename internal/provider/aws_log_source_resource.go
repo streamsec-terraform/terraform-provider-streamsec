@@ -181,7 +181,7 @@ func (r *AWSLogSourceResource) Schema(ctx context.Context, req resource.SchemaRe
 				PlanModifiers: replace,
 			},
 			"find_kms_key": schema.BoolAttribute{
-				Description: "Fill `kms_key_arn` from Stream's bucket check. When the bucket or account is known only at apply, the key is then unknown until apply. Set `false` to keep it null at plan (for example to decide a KMS grant at plan); the key then comes only from `kms_key_arn`. Known only at apply: the key is unknown at plan; if the bucket or account is also known only at apply, it is null, so the value must then turn out `false`. For `bucket`. Default `true`.",
+				Description: "Fill `kms_key_arn` from Stream's bucket check, only when the source is created: turning it on later finds no key for the source, so set `kms_key_arn` for it. When the bucket or account is known only at apply, the key is then unknown until apply. Set `false` to keep it null at plan (for example to decide a KMS grant at plan); the key then comes only from `kms_key_arn`. Known only at apply: the key is unknown at plan; if the bucket or account is also known only at apply, it is null, so the value must then turn out `false`. For `bucket`. Default `true`.",
 				Optional:    true,
 				Computed:    true,
 				Default:     booldefault.StaticBool(true),
