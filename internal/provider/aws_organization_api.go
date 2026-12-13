@@ -244,10 +244,14 @@ func waitFor(ctx context.Context, timeout, interval time.Duration, check func() 
 		if !time.Now().Before(deadline) {
 			return fmt.Errorf("timed out after %s", timeout)
 		}
+		wait := interval
+		if left := time.Until(deadline); left < wait {
+			wait = left // the last check at the deadline, not an interval after it
+		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(interval):
+		case <-time.After(wait):
 		}
 	}
 }

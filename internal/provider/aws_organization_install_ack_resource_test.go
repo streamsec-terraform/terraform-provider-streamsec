@@ -352,7 +352,7 @@ func TestInstallAckUnselectsAfterThePendingChange(t *testing.T) {
 			plan.IncludedAccountIDs, plan.ExcludedAccountIDs, plan.AutoOnboard = tc.included, tc.excluded, types.BoolValue(tc.auto)
 			_, diags := doCreate(t, r, s, plan)
 			requireNoDiags(t, diags)
-			if got := strings.Join(f.procedures(), ","); got != "POST verify,GET get,POST sync,GET get,GET accounts,POST saveSelection" {
+			if got := strings.Join(f.procedures(), ","); got != "POST verify,GET get,POST sync,GET get,GET accounts,POST saveSelection,GET get" {
 				t.Errorf("calls = %s", got)
 			}
 			if got := jsonOf(t, f.bodyOf("saveSelection", 0)); got != tc.want {
@@ -450,5 +450,47 @@ func TestInstallAckKeepsTheOrganizationAutoOnboard(t *testing.T) {
 		if got := jsonOf(t, f.bodyOf("saveSelection", 0)); !strings.Contains(got, tc.want) {
 			t.Errorf("saveSelection = %s, want %s", got, tc.want)
 		}
+	}
+}
+
+// The final sync finds a pending change: with a list, an error (Stream selects the OU's accounts after this).
+func TestInstallAckPendingAfterFinalSyncWithListErrors(t *testing.T) {
+	f, c := newOrgFake(t, map[string][]fakeResponse{
+		"POST verify": {trpcOK(doneRecord)},
+		"GET get":     {trpcOK(`{"_id":"o1"}`), trpcOK(`{"_id":"o1",` + pendingJSON + `}`)},
+		"POST sync":   {trpcOK(`{"started":false}`)},
+	})
+	r := NewAWSOrganizationInstallAckResource()
+	s := configured(t, r, c)
+	plan := ackPlan()
+	plan.IncludedAccountIDs, plan.AutoOnboard = strList("111"), types.BoolValue(false)
+	_, diags := doCreate(t, r, s, plan)
+	requireError(t, diags, "o1", "new pending change", "Apply again")
+	for _, p := range f.procedures() {
+		if p == "POST saveSelection" {
+			t.Errorf("calls = %v", f.procedures())
+		}
+	}
+}
+
+// The counts are read again after the unselect.
+func TestInstallAckCountsAfterTheUnselect(t *testing.T) {
+	_, c := newOrgFake(t, map[string][]fakeResponse{
+		"POST verify":        {trpcOK(doneRecord)},
+		"GET get":            {trpcOK(`{"_id":"o1",` + pendingJSON + `}`), trpcOK(`{"_id":"o1","scanned_account_count":5}`), trpcOK(`{"_id":"o1","scanned_account_count":1}`)},
+		"POST sync":          {trpcOK(`{"started":true}`)},
+		"GET accounts":       {trpcOK(`{"results":[{"aws_account_id":"111"},{"aws_account_id":"222"}],"total":2,"current":2}`)},
+		"POST saveSelection": {trpcOK(savedRecord)},
+	})
+	r := NewAWSOrganizationInstallAckResource()
+	s := configured(t, r, c)
+	plan := ackPlan()
+	plan.IncludedAccountIDs, plan.AutoOnboard = strList("111"), types.BoolValue(false)
+	state, diags := doCreate(t, r, s, plan)
+	requireNoDiags(t, diags)
+	var got AWSOrganizationInstallAckResourceModel
+	getState(t, state, &got)
+	if got.ScannedAccountCount.ValueInt64() != 1 {
+		t.Errorf("scanned = %s, want the count after the unselect", got.ScannedAccountCount)
 	}
 }

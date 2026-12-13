@@ -176,6 +176,12 @@ func (r *AWSOrganizationConnectResource) ModifyPlan(ctx context.Context, req res
 	changed := false
 	switch {
 	case !configAuto.IsNull():
+		// ValidateConfig misses a list known only at plan.
+		if configAuto.ValueBool() && !plan.IncludedAccountIDs.IsUnknown() && len(plan.IncludedAccountIDs.Elements()) > 0 {
+			resp.Diagnostics.AddAttributeError(path.Root("auto_onboard"), "auto_onboard with included_account_ids",
+				"included_account_ids is exact: accounts that join later are not scanned. Leave auto_onboard unset or set it to false.")
+			return
+		}
 	case plan.IncludedAccountIDs.IsUnknown():
 		// Known at apply: false with a list, else the default. Unknown until then.
 		plan.AutoOnboard = types.BoolUnknown()

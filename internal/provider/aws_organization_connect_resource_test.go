@@ -789,3 +789,22 @@ func TestConnectRefusesBothListsBeforeSaving(t *testing.T) {
 		}
 	}
 }
+
+// A list known only at plan skips ValidateConfig: auto_onboard = true with it is refused in ModifyPlan.
+func TestConnectModifyPlanRefusesAutoOnboardWithIncludedList(t *testing.T) {
+	plan := connectState()
+	plan.IncludedAccountIDs = strList("111")
+	plan.AutoOnboard = types.BoolValue(true)
+	config := plan
+	config.IncludedAccountIDs = types.ListUnknown(types.StringType)
+	_, c := newOrgFake(t, nil)
+	r := NewAWSOrganizationConnectResource()
+	s := configured(t, r, c)
+	resp := &resource.ModifyPlanResponse{Plan: planOf(t, s, plan)}
+	r.(resource.ResourceWithModifyPlan).ModifyPlan(context.Background(), resource.ModifyPlanRequest{
+		Plan: planOf(t, s, plan), Config: tfsdk.Config{Schema: s, Raw: planOf(t, s, config).Raw}, State: tfsdk.State{Schema: s, Raw: tftypes.NewValue(s.Type().TerraformType(context.Background()), nil)},
+	}, resp)
+	if !resp.Diagnostics.HasError() || resp.Diagnostics.Errors()[0].Summary() != "auto_onboard with included_account_ids" {
+		t.Fatalf("diags = %v", resp.Diagnostics)
+	}
+}

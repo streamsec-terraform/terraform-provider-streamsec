@@ -251,6 +251,12 @@ func (r *AWSOrganizationInstallAckResource) wait(ctx context.Context, data *AWSO
 			diags.AddWarning("Could not refresh the organization", fmt.Sprintf("organization %s: %s", id, gerr))
 		} else {
 			got = refreshed
+			if refreshed.PendingChange != nil && limited {
+				// The sync found a change: Stream selects an added OU's accounts when it applies it, after this.
+				diags.AddError("A change is still pending",
+					fmt.Sprintf("organization %s has a new pending change. Apply again to unselect the accounts the account lists leave out.", id))
+				return
+			}
 		}
 	}
 	if limited {
@@ -270,6 +276,14 @@ func (r *AWSOrganizationInstallAckResource) wait(ctx context.Context, data *AWSO
 			}
 			if serr == nil {
 				_, serr = api.saveSelection(ctx, id, nil, unticked, auto && len(included) == 0, false)
+			}
+			if serr == nil {
+				// The counts after the unselect.
+				if refreshed, gerr := api.get(ctx, id); gerr != nil {
+					diags.AddWarning("Could not refresh the organization", fmt.Sprintf("organization %s: %s", id, gerr))
+				} else {
+					got = refreshed
+				}
 			}
 		}
 		if serr != nil {
