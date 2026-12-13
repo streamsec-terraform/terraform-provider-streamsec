@@ -352,7 +352,7 @@ func TestInstallAckUnselectsAfterThePendingChange(t *testing.T) {
 			plan.IncludedAccountIDs, plan.ExcludedAccountIDs, plan.AutoOnboard = tc.included, tc.excluded, types.BoolValue(tc.auto)
 			_, diags := doCreate(t, r, s, plan)
 			requireNoDiags(t, diags)
-			if got := strings.Join(f.procedures(), ","); got != "POST verify,GET get,POST sync,GET get,GET accounts,POST saveSelection,GET get" {
+			if got := strings.Join(f.procedures(), ","); got != "POST verify,GET get,POST sync,GET get,GET get,GET accounts,POST saveSelection,GET get" {
 				t.Errorf("calls = %s", got)
 			}
 			if got := jsonOf(t, f.bodyOf("saveSelection", 0)); got != tc.want {
@@ -513,6 +513,51 @@ func TestInstallAckFinalSyncFailureWithListErrors(t *testing.T) {
 				if p == "POST saveSelection" {
 					t.Errorf("calls = %v", f.procedures())
 				}
+			}
+		})
+	}
+}
+
+// With a list, the ack waits until no sync runs, then unselects; a sync still running at the timeout, or a
+// pending change it leaves, is an error and nothing is unselected.
+func TestInstallAckWaitsForTheSyncBeforeTheUnselect(t *testing.T) {
+	cases := []struct {
+		name     string
+		gets     []fakeResponse
+		timeout  int64
+		wantErr  string
+		wantSave bool
+	}{
+		{"sync ends", []fakeResponse{trpcOK(`{"_id":"o1"}`), trpcOK(`{"_id":"o1","syncing":true}`), trpcOK(`{"_id":"o1"}`)}, 60, "", true},
+		{"sync still running", []fakeResponse{trpcOK(`{"_id":"o1"}`), trpcOK(`{"_id":"o1","syncing":true}`)}, 3, "timed out", false},
+		{"sync leaves a pending change", []fakeResponse{trpcOK(`{"_id":"o1"}`), trpcOK(`{"_id":"o1","syncing":true}`), trpcOK(`{"_id":"o1",` + pendingJSON + `}`)}, 60, "new pending change", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f, c := newOrgFake(t, map[string][]fakeResponse{
+				"POST verify":        {trpcOK(doneRecord)},
+				"GET get":            tc.gets,
+				"POST sync":          {trpcOK(`{"started":false}`)},
+				"GET accounts":       {trpcOK(`{"results":[{"aws_account_id":"111"},{"aws_account_id":"222"}],"total":2,"current":2}`)},
+				"POST saveSelection": {trpcOK(savedRecord)},
+			})
+			r := NewAWSOrganizationInstallAckResource()
+			s := configured(t, r, c)
+			plan := ackPlan()
+			plan.TimeoutMinutes = types.Int64Value(tc.timeout)
+			plan.IncludedAccountIDs, plan.AutoOnboard = strList("111"), types.BoolValue(false)
+			_, diags := doCreate(t, r, s, plan)
+			if tc.wantErr == "" {
+				requireNoDiags(t, diags)
+			} else {
+				requireError(t, diags, "o1", tc.wantErr, "Apply again")
+			}
+			saved := false
+			for _, p := range f.procedures() {
+				saved = saved || p == "POST saveSelection"
+			}
+			if saved != tc.wantSave {
+				t.Errorf("saveSelection sent = %v, calls = %v", saved, f.procedures())
 			}
 		})
 	}

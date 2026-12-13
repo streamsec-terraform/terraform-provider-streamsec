@@ -49,6 +49,7 @@ type orgRecord struct {
 	RealtimeRegions         []string            `json:"realtime_regions"`
 	CollectorSkipAccountIDs []string            `json:"collector_skip_account_ids"`
 	PendingChange           *orgPendingChange   `json:"pending_change"`
+	Syncing                 bool                `json:"syncing"`
 	InstallDoneAt           string              `json:"install_done_at"`
 	InstallStackStatus      string              `json:"install_stack_status"`
 	AccessChecks            []orgAccessCheck    `json:"access_checks"`

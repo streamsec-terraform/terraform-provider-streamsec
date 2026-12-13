@@ -269,6 +269,27 @@ func (r *AWSOrganizationInstallAckResource) wait(ctx context.Context, data *AWSO
 		return
 	}
 	if limited {
+		// A sync still running (the one asked for, or one already running) can apply a change after the unselect:
+		// wait until none runs, then check again for a pending change.
+		var settleRetry streamRetry
+		serr := waitFor(ctx, time.Until(deadline), orgPollInterval, func() (bool, error) {
+			rec, err := api.get(ctx, id)
+			if again, err := settleRetry.check(err); again || err != nil {
+				return false, err
+			}
+			got = rec
+			return !rec.Syncing, nil
+		})
+		if serr == nil && got.PendingChange != nil {
+			serr = fmt.Errorf("it has a new pending change")
+		}
+		if serr != nil {
+			diags.AddError("A sync is not done",
+				fmt.Sprintf("organization %s: %s. Apply again to unselect the accounts the account lists leave out.", id, serr))
+			return
+		}
+	}
+	if limited {
 		// The change is applied, and Stream selected every account an added OU brings: unselect again the
 		// accounts the lists leave out. Only unselect, so an account that joined with auto_onboard off stays out.
 		connect := AWSOrganizationConnectResource{client: r.client}
