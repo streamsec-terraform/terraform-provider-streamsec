@@ -245,10 +245,16 @@ func (r *AWSOrganizationInstallAckResource) wait(ctx context.Context, data *AWSO
 	if err == nil && !started {
 		// Stream reads a new RetryToken only at the hourly sync: ask for one sync, one attempt.
 		// The install is done, so a failure here is a warning and the state is still saved.
+		// With account lists a failure is an error: a change this sync finds would select an added OU's accounts
+		// after the unselect, so the next apply runs this again.
+		report := diags.AddWarning
+		if limited {
+			report = diags.AddError
+		}
 		if _, serr := api.sync(ctx, id); serr != nil {
-			diags.AddWarning("Could not start a sync", fmt.Sprintf("organization %s: %s. Stream syncs at the next hourly sync.", id, serr))
+			report("Could not start a sync", fmt.Sprintf("organization %s: %s. Stream syncs at the next hourly sync.", id, serr))
 		} else if refreshed, gerr := api.get(ctx, id); gerr != nil {
-			diags.AddWarning("Could not refresh the organization", fmt.Sprintf("organization %s: %s", id, gerr))
+			report("Could not refresh the organization", fmt.Sprintf("organization %s: %s", id, gerr))
 		} else {
 			got = refreshed
 			if refreshed.PendingChange != nil && limited {
@@ -258,6 +264,9 @@ func (r *AWSOrganizationInstallAckResource) wait(ctx context.Context, data *AWSO
 				return
 			}
 		}
+	}
+	if diags.HasError() {
+		return
 	}
 	if limited {
 		// The change is applied, and Stream selected every account an added OU brings: unselect again the

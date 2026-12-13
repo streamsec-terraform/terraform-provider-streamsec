@@ -494,3 +494,26 @@ func TestInstallAckCountsAfterTheUnselect(t *testing.T) {
 		t.Errorf("scanned = %s, want the count after the unselect", got.ScannedAccountCount)
 	}
 }
+
+// With a list, a failed final sync or refresh is an error and nothing is unselected (the next apply retries).
+func TestInstallAckFinalSyncFailureWithListErrors(t *testing.T) {
+	for name, seq := range map[string]map[string][]fakeResponse{
+		"sync":    {"POST verify": {trpcOK(doneRecord)}, "GET get": {trpcOK(`{"_id":"o1"}`)}, "POST sync": {trpcFail(400, "boom")}},
+		"refresh": {"POST verify": {trpcOK(doneRecord)}, "GET get": {trpcOK(`{"_id":"o1"}`), trpcFail(400, "boom")}, "POST sync": {trpcOK(`{"started":false}`)}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, c := newOrgFake(t, seq)
+			r := NewAWSOrganizationInstallAckResource()
+			s := configured(t, r, c)
+			plan := ackPlan()
+			plan.IncludedAccountIDs, plan.AutoOnboard = strList("111"), types.BoolValue(false)
+			_, diags := doCreate(t, r, s, plan)
+			requireError(t, diags, "o1", "boom")
+			for _, p := range f.procedures() {
+				if p == "POST saveSelection" {
+					t.Errorf("calls = %v", f.procedures())
+				}
+			}
+		})
+	}
+}
