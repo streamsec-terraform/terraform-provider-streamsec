@@ -909,10 +909,17 @@ func TestLogSourceModifyPlanFindKmsKeyOff(t *testing.T) {
 	got, diags, f := runLogSourceModifyPlan(t, map[string][]fakeResponse{lsCheckKey: {
 		trpcOK(`{"region":"eu-west-1","aws_account_id":"123456789012","kms_key_arn":"` + lsKey + `","kms_from":"bucket"}`),
 	}}, plan, nil)
-	requireNoDiags(t, diags)
+	if diags.HasError() || len(diags.Warnings()) != 1 || diags.Warnings()[0].Summary() != "KMS key not used" || !strings.Contains(diags.Warnings()[0].Detail(), lsKey) {
+		t.Errorf("diags = %v", diags)
+	}
 	if !got.KmsKeyArn.IsNull() || len(f.procedures()) != 1 {
 		t.Errorf("kms_key_arn = %v, calls = %v", got.KmsKeyArn, f.procedures())
 	}
+	// No key on the bucket: no warning.
+	_, diags, _ = runLogSourceModifyPlan(t, map[string][]fakeResponse{lsCheckKey: {
+		trpcOK(`{"region":"eu-west-1","aws_account_id":"123456789012"}`),
+	}}, plan, nil)
+	requireNoDiags(t, diags)
 }
 
 // find_kms_key known only at apply. Known account: the key is unknown at plan, so a key found when the

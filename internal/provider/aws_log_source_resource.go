@@ -441,6 +441,12 @@ func (r *AWSLogSourceResource) ModifyPlan(ctx context.Context, req resource.Modi
 				// Known only at apply: when on, the plan made again at apply fills the key.
 				plan.KmsKeyArn = types.StringUnknown()
 			case !plan.FindKmsKey.ValueBool():
+				if facts != nil && facts.KmsKeyArn != nil {
+					// Off (for example the log-source module with wait_for): not silent, as the collector cannot
+					// read the files without the key.
+					resp.Diagnostics.AddWarning("KMS key not used",
+						fmt.Sprintf("Bucket %s uses KMS key %s, but find_kms_key is off, so the source gets no key. Set kms_key_arn (or let Stream find the key) so that the collector can read the files.", plan.Bucket.ValueString(), *facts.KmsKeyArn))
+				}
 			case facts == nil || facts.Region == nil:
 				// The check failed or could not read the bucket: a check made again at apply may find a key.
 				plan.KmsKeyArn = types.StringUnknown()
