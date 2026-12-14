@@ -4,4 +4,7 @@ resource "streamsec_aws_volume_scanner_ack" "us_east_1" {
   account_id     = streamsec_aws_account.security.id
   region         = "us-east-1"
   module_version = "1.16.0"
+
+  # Set when the install gave the scanner its data store permissions.
+  scan_data_stores = true
 }

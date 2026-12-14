@@ -82,9 +82,10 @@ func TestScannerHubSchemasAsTerraformSeesThem(t *testing.T) {
 			"subscription_ids": {typ: stringSetType, optional: true},
 		}},
 		{"resource streamsec_aws_volume_scanner_ack", resp.ResourceSchemas["streamsec_aws_volume_scanner_ack"], map[string]wantAttribute{
-			"account_id":     {typ: tftypes.String, required: true},
-			"region":         {typ: tftypes.String, required: true},
-			"module_version": {typ: tftypes.String, required: true},
+			"account_id":       {typ: tftypes.String, required: true},
+			"region":           {typ: tftypes.String, required: true},
+			"module_version":   {typ: tftypes.String, required: true},
+			"scan_data_stores": {typ: tftypes.Bool, optional: true},
 		}},
 		{"resource streamsec_aws_scanner_access_ack", resp.ResourceSchemas["streamsec_aws_scanner_access_ack"], map[string]wantAttribute{
 			"hub_account_id":         {typ: tftypes.String, required: true},
@@ -159,6 +160,8 @@ var nullStrSet = tftypes.NewValue(stringSetType, nil)
 
 var nullStr = tftypes.NewValue(tftypes.String, nil)
 
+var nullBool = tftypes.NewValue(tftypes.Bool, nil)
+
 func azureAck(accountID, subscriptionID, version string, resourceGroup tftypes.Value) map[string]tftypes.Value {
 	return map[string]tftypes.Value{
 		"account_id": str(accountID), "subscription_id": str(subscriptionID), "module_version": str(version), "resource_group": resourceGroup,
@@ -216,27 +219,27 @@ func TestScannerHubConfigValidation(t *testing.T) {
 		{"spoke ok", "streamsec_aws_scanner_access_ack",
 			map[string]tftypes.Value{"hub_account_id": str("hub-1"), "spoke_cloud_account_id": str("444455556666")}, ""},
 		{"region shape", "streamsec_aws_volume_scanner_ack",
-			map[string]tftypes.Value{"account_id": str("acc-1"), "region": str("US East 1"), "module_version": str("1.16.0")}, "region"},
+			map[string]tftypes.Value{"account_id": str("acc-1"), "region": str("US East 1"), "module_version": str("1.16.0"), "scan_data_stores": nullBool}, "region"},
 		// The format the Stream API accepts: v?MAJOR.MINOR.PATCH(-pre)?(+build)?, at most 64 characters.
 		{"module_version too long", "streamsec_aws_volume_scanner_ack",
-			map[string]tftypes.Value{"account_id": str("acc-1"), "region": str("us-east-1"), "module_version": str("1.2.3-" + strings.Repeat("a", 59))}, "module_version"},
+			map[string]tftypes.Value{"account_id": str("acc-1"), "region": str("us-east-1"), "module_version": str("1.2.3-" + strings.Repeat("a", 59)), "scan_data_stores": nullBool}, "module_version"},
 		{"module_version of 64", "streamsec_aws_volume_scanner_ack",
-			map[string]tftypes.Value{"account_id": str("acc-1"), "region": str("us-east-1"), "module_version": str("1.2.3-" + strings.Repeat("a", 58))}, ""},
+			map[string]tftypes.Value{"account_id": str("acc-1"), "region": str("us-east-1"), "module_version": str("1.2.3-" + strings.Repeat("a", 58)), "scan_data_stores": nullBool}, ""},
 		{"module_version with v, pre-release and build", "streamsec_aws_volume_scanner_ack",
-			map[string]tftypes.Value{"account_id": str("acc-1"), "region": str("us-east-1"), "module_version": str("v1.16.0-rc.1+build.5")}, ""},
+			map[string]tftypes.Value{"account_id": str("acc-1"), "region": str("us-east-1"), "module_version": str("v1.16.0-rc.1+build.5"), "scan_data_stores": nullBool}, ""},
 		{"module_version not a version", "streamsec_aws_volume_scanner_ack",
-			map[string]tftypes.Value{"account_id": str("acc-1"), "region": str("us-east-1"), "module_version": str("latest")}, "module_version"},
+			map[string]tftypes.Value{"account_id": str("acc-1"), "region": str("us-east-1"), "module_version": str("latest"), "scan_data_stores": nullBool}, "module_version"},
 		{"module_version of two parts", "streamsec_aws_volume_scanner_ack",
-			map[string]tftypes.Value{"account_id": str("acc-1"), "region": str("us-east-1"), "module_version": str("1.16")}, "module_version"},
+			map[string]tftypes.Value{"account_id": str("acc-1"), "region": str("us-east-1"), "module_version": str("1.16"), "scan_data_stores": nullBool}, "module_version"},
 		// The whole value must match, not just a part of it.
 		{"module_version with a prefix", "streamsec_aws_volume_scanner_ack",
-			map[string]tftypes.Value{"account_id": str("acc-1"), "region": str("us-east-1"), "module_version": str("release-1.16.0")}, "module_version"},
+			map[string]tftypes.Value{"account_id": str("acc-1"), "region": str("us-east-1"), "module_version": str("release-1.16.0"), "scan_data_stores": nullBool}, "module_version"},
 		{"module_version with trailing junk", "streamsec_aws_volume_scanner_ack",
-			map[string]tftypes.Value{"account_id": str("acc-1"), "region": str("us-east-1"), "module_version": str("1.16.0_rc")}, "module_version"},
+			map[string]tftypes.Value{"account_id": str("acc-1"), "region": str("us-east-1"), "module_version": str("1.16.0_rc"), "scan_data_stores": nullBool}, "module_version"},
 		{"module_version with an empty suffix", "streamsec_aws_volume_scanner_ack",
-			map[string]tftypes.Value{"account_id": str("acc-1"), "region": str("us-east-1"), "module_version": str("1.16.0-")}, "module_version"},
+			map[string]tftypes.Value{"account_id": str("acc-1"), "region": str("us-east-1"), "module_version": str("1.16.0-"), "scan_data_stores": nullBool}, "module_version"},
 		{"volume ack ok", "streamsec_aws_volume_scanner_ack",
-			map[string]tftypes.Value{"account_id": str("acc-1"), "region": str("us-gov-west-1"), "module_version": str("1.16.0")}, ""},
+			map[string]tftypes.Value{"account_id": str("acc-1"), "region": str("us-gov-west-1"), "module_version": str("1.16.0"), "scan_data_stores": nullBool}, ""},
 		{"azure ack ok", "streamsec_azure_volume_scanner_ack", azureAck(azureAccount, azureSubscription, "1.6.0", str("streamsec-scanner-tf(prod)_1")), ""},
 		{"azure ack without a resource group", "streamsec_azure_volume_scanner_ack", azureAck(azureAccount, azureSubscription, "1.6.0", nullStr), ""},
 		// The tenant's own GUID is the easy mistake: it is streamsec_azure_tenant's tenant_id.
@@ -291,7 +294,7 @@ func TestScannerHubPlanReplacesOnIdentityChanges(t *testing.T) {
 		return map[string]tftypes.Value{"account_id": str(accountID), "coverage": str(coverage), "account_ids": ids}
 	}
 	volumeAck := func(accountID, region, version string) map[string]tftypes.Value {
-		return map[string]tftypes.Value{"account_id": str(accountID), "region": str(region), "module_version": str(version)}
+		return map[string]tftypes.Value{"account_id": str(accountID), "region": str(region), "module_version": str(version), "scan_data_stores": nullBool}
 	}
 	accessAck := func(hubID, spoke string) map[string]tftypes.Value {
 		return map[string]tftypes.Value{"hub_account_id": str(hubID), "spoke_cloud_account_id": str(spoke)}
@@ -309,6 +312,11 @@ func TestScannerHubPlanReplacesOnIdentityChanges(t *testing.T) {
 		{"volume ack account", "streamsec_aws_volume_scanner_ack", volumeAck("acc-1", "us-east-1", "1.16.0"), volumeAck("acc-2", "us-east-1", "1.16.0"), "account_id"},
 		{"volume ack region", "streamsec_aws_volume_scanner_ack", volumeAck("acc-1", "us-east-1", "1.16.0"), volumeAck("acc-1", "eu-west-1", "1.16.0"), "region"},
 		{"volume ack version", "streamsec_aws_volume_scanner_ack", volumeAck("acc-1", "us-east-1", "1.16.0"), volumeAck("acc-1", "us-east-1", "1.17.0"), ""},
+		{"volume ack data stores", "streamsec_aws_volume_scanner_ack", volumeAck("acc-1", "us-east-1", "1.16.0"), func() map[string]tftypes.Value {
+			attrs := volumeAck("acc-1", "us-east-1", "1.16.0")
+			attrs["scan_data_stores"] = tftypes.NewValue(tftypes.Bool, true)
+			return attrs
+		}(), ""},
 		{"access ack hub", "streamsec_aws_scanner_access_ack", accessAck("hub-1", "444455556666"), accessAck("hub-2", "444455556666"), "hub_account_id"},
 		{"access ack spoke", "streamsec_aws_scanner_access_ack", accessAck("hub-1", "444455556666"), accessAck("hub-1", "777788889999"), "spoke_cloud_account_id"},
 		{"azure ack tenant", "streamsec_azure_volume_scanner_ack", azureAck(azureAccount, azureSubscription, "1.6.0", nullStr),

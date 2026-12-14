@@ -39,15 +39,18 @@ type AWSVolumeScannerAckResource struct {
 }
 
 type AWSVolumeScannerAckResourceModel struct {
-	AccountID     types.String `tfsdk:"account_id"`
-	Region        types.String `tfsdk:"region"`
-	ModuleVersion types.String `tfsdk:"module_version"`
+	AccountID      types.String `tfsdk:"account_id"`
+	Region         types.String `tfsdk:"region"`
+	ModuleVersion  types.String `tfsdk:"module_version"`
+	ScanDataStores types.Bool   `tfsdk:"scan_data_stores"`
 }
 
 type volumeScannerAckRequest struct {
 	Region        string `json:"region"`
 	Status        string `json:"status"`
 	ModuleVersion string `json:"module_version"`
+	// Left out when unset, as before the attribute existed.
+	ScanDataStores *bool `json:"scan_data_stores,omitempty"`
 }
 
 func volumeScannerAckHints(accountID string) statusHints {
@@ -102,6 +105,11 @@ func (r *AWSVolumeScannerAckResource) Schema(ctx context.Context, req resource.S
 					stringvalidator.RegexMatches(moduleVersionPattern, "must be a version such as 1.16.0 (a leading v and -pre or +build suffixes are allowed)"),
 				},
 			},
+			"scan_data_stores": schema.BoolAttribute{
+				MarkdownDescription: "Whether the install gave the scanner its data store permissions, to sample S3 buckets, DynamoDB " +
+					"tables and RDS databases for sensitive data. Stream Security records it only where the feature is available.",
+				Optional: true,
+			},
 		},
 	}
 }
@@ -155,5 +163,8 @@ func (r *AWSVolumeScannerAckResource) Delete(ctx context.Context, req resource.D
 func (r *AWSVolumeScannerAckResource) acknowledge(ctx context.Context, data AWSVolumeScannerAckResourceModel, status string) error {
 	return r.client.DoRESTRequest(ctx, http.MethodPut,
 		client.AccountsPath(data.AccountID.ValueString(), "scanner-terraform-acknowledge"),
-		volumeScannerAckRequest{Region: data.Region.ValueString(), Status: status, ModuleVersion: data.ModuleVersion.ValueString()}, nil)
+		volumeScannerAckRequest{
+			Region: data.Region.ValueString(), Status: status, ModuleVersion: data.ModuleVersion.ValueString(),
+			ScanDataStores: data.ScanDataStores.ValueBoolPointer(),
+		}, nil)
 }

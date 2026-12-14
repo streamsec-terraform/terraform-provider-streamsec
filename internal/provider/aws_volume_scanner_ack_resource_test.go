@@ -53,6 +53,28 @@ func TestVolumeScannerAckUpdateAcknowledgesTheNewVersion(t *testing.T) {
 	}
 }
 
+func TestVolumeScannerAckSendsTheDataStoreSettingWhenSet(t *testing.T) {
+	for _, on := range []bool{true, false} {
+		api, c := newFakeAPI(t, map[string]fakeResponse{"PUT " + volumeAckPath: {200, `{}`}})
+		r := NewAWSVolumeScannerAckResource()
+		s := configured(t, r, c)
+		model := volumeAckModel("1.16.0")
+		model.ScanDataStores = types.BoolValue(on)
+
+		state, diags := doCreate(t, r, s, model)
+		requireNoDiags(t, diags)
+
+		api.expectCalls(apiCall{Method: http.MethodPut, URI: volumeAckPath, Body: map[string]interface{}{
+			"region": "us-east-1", "status": "deployed", "module_version": "1.16.0", "scan_data_stores": on,
+		}})
+		var got AWSVolumeScannerAckResourceModel
+		getState(t, state, &got)
+		if got != model {
+			t.Errorf("state = %+v", got)
+		}
+	}
+}
+
 func TestVolumeScannerAckDeleteAcknowledgesUninstalled(t *testing.T) {
 	api, c := newFakeAPI(t, map[string]fakeResponse{"PUT " + volumeAckPath: {200, `{}`}})
 	r := NewAWSVolumeScannerAckResource()
