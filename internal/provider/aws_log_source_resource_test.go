@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"terraform-provider-streamsec/internal/client"
 
@@ -112,6 +113,9 @@ func lsState(kind string) AWSLogSourceResourceModel {
 }
 
 func runLogSourceModifyPlan(t *testing.T, seq map[string][]fakeResponse, plan AWSLogSourceResourceModel, prior *AWSLogSourceResourceModel) (AWSLogSourceResourceModel, diag.Diagnostics, *orgFake) {
+	old := bucketCheckRetryDelay
+	bucketCheckRetryDelay = time.Millisecond
+	t.Cleanup(func() { bucketCheckRetryDelay = old })
 	t.Helper()
 	f, c := newOrgFake(t, seq)
 	r := NewAWSLogSourceResource()
@@ -1016,5 +1020,27 @@ func TestLogSourceModifyPlanUnknownInputMakesParametersUnknown(t *testing.T) {
 	requireNoDiags(t, diags)
 	if !got.Parameters.IsUnknown() {
 		t.Errorf("parameters = %v, want unknown", got.Parameters)
+	}
+}
+
+// A short failure of the bucket check is tried again, so the plan made again at apply finds the same key.
+func TestLogSourceModifyPlanRetriesTheBucketCheck(t *testing.T) {
+	found := trpcOK(`{"region":"eu-west-1","aws_account_id":"123456789012","kms_key_arn":"` + lsKey + `","kms_from":"bucket"}`)
+	for name, first := range map[string]fakeResponse{
+		"5xx":             trpcFail(502, "bad gateway"),
+		"bucket not read": trpcOK(`{"aws_account_id":"123456789012"}`),
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, diags, f := runLogSourceModifyPlan(t, map[string][]fakeResponse{lsCheckKey: {first, found}}, lsPlan("bucket"), nil)
+			requireNoDiags(t, diags)
+			if got.KmsKeyArn.ValueString() != lsKey || len(f.procedures()) != 2 {
+				t.Errorf("kms_key_arn = %v, calls = %v", got.KmsKeyArn, f.procedures())
+			}
+		})
+	}
+	// A 4xx is not tried again.
+	_, _, f := runLogSourceModifyPlan(t, map[string][]fakeResponse{lsCheckKey: {trpcFail(400, "bad"), found}}, lsPlan("bucket"), nil)
+	if len(f.procedures()) != 1 {
+		t.Errorf("calls = %v", f.procedures())
 	}
 }

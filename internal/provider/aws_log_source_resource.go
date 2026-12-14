@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"terraform-provider-streamsec/internal/client"
+	"time"
 
 	"github.com/hashicorp/terraform-plugin-framework-validators/listvalidator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
@@ -465,11 +466,35 @@ func (r *AWSLogSourceResource) ModifyPlan(ctx context.Context, req resource.Modi
 	resp.Diagnostics.Append(resp.Plan.Set(ctx, &plan)...)
 }
 
+// bucketCheckRetryDelay is the wait between two bucket checks (a var for tests).
+var bucketCheckRetryDelay = 2 * time.Second
+
 // checkBucket reports the bucket facts. A failed call is a warning and returns nil facts.
 // replacing is the ID of the source a replace destroys first; the bucket listed by it is not an error.
 func (r *AWSLogSourceResource) checkBucket(ctx context.Context, plan AWSLogSourceResourceModel, replacing string, diags *diag.Diagnostics) (*logSourceBucketFacts, bool) {
 	bucket := plan.Bucket.ValueString()
-	facts, err := logSourceAPI{r.client}.checkBucket(ctx, plan.AccountID.ValueString(), bucket, false)
+	// Terraform plans a create again at apply, and the key found then must be the one found at plan: a short
+	// failure (a Stream error, or a bucket read that did not finish) is tried again, up to streamRetryLimit times.
+	var facts logSourceBucketFacts
+	var err error
+	var retry streamRetry
+	for attempt := 1; ; attempt++ {
+		facts, err = logSourceAPI{r.client}.checkBucket(ctx, plan.AccountID.ValueString(), bucket, false)
+		again, _ := retry.check(err)
+		if err == nil {
+			again = facts.Region == nil && !facts.RoleFailed && attempt < streamRetryLimit
+		}
+		if !again {
+			break
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(bucketCheckRetryDelay):
+		}
+		if ctx.Err() != nil {
+			break
+		}
+	}
 	if err != nil {
 		diags.AddWarning("Bucket check failed",
 			fmt.Sprintf("Stream could not check bucket %s: %s. If the bucket uses a customer managed KMS key, set kms_key_arn.", bucket, err))
