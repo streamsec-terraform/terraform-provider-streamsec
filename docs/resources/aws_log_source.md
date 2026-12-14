@@ -48,7 +48,7 @@ resource "aws_cloudformation_stack" "log_source" {
 - `delivery_mode` (String) How new files reach the collector: `eventbridge`, `sqs`, `sns` or `controltower` (the last two need `topic_arn`). For `bucket`. Default `eventbridge`. Changing it replaces the resource.
 - `eks_audit_files` (Boolean) The bucket holds EKS audit logs from Firehose. For `bucket`. Default `false`. Changing it replaces the resource.
 - `find_kms_key` (Boolean) Fill `kms_key_arn` from Stream's bucket check, only when the source is created: turning it on later finds no key for the source, so set `kms_key_arn` for it. When the bucket or account is known only at apply, the key is then unknown until apply. Set `false` to keep it null at plan (for example to decide a KMS grant at plan); the key then comes only from `kms_key_arn`. Known only at apply: the key is unknown at plan; if the bucket or account is also known only at apply, it is null, so the value must then turn out `false`. For `bucket`. Default `true`.
-- `folders` (List of String) Folders for `read`: up to 10 for `only`, 100 for `skip`. For `bucket`. Changes in place.
+- `folders` (List of String) Folders for `read`: up to 10 for `only`, 100 for `skip`. No commas: the stack takes them joined by commas. For `bucket`. Changes in place.
 - `kms_key_arn` (String) KMS key ARN of the bucket files. For `bucket`. Not set: Stream finds it at plan, if the bucket and account are known then. Changing it replaces the resource.
 - `organization_id` (String) The Stream ID of a connected AWS organization. Optional, for `eks_org`. Changing it replaces the resource.
 - `ou_ids` (List of String) The root ID or OU IDs. For `eks_org`. Changing it replaces the resource.

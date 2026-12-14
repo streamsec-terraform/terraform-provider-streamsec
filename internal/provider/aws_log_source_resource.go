@@ -153,9 +153,11 @@ func (r *AWSLogSourceResource) Schema(ctx context.Context, req resource.SchemaRe
 				Validators:  []validator.String{stringvalidator.OneOf("all", "only", "skip")},
 			},
 			"folders": schema.ListAttribute{
-				Description: "Folders for `read`: up to 10 for `only`, 100 for `skip`. For `bucket`. Changes in place.",
+				Description: "Folders for `read`: up to 10 for `only`, 100 for `skip`. No commas: the stack takes them joined by commas. For `bucket`. Changes in place.",
 				Optional:    true,
 				ElementType: types.StringType,
+				Validators: []validator.List{listvalidator.ValueStringsAre(
+					stringvalidator.RegexMatches(regexp.MustCompile(`^[^,]*$`), "must not contain a comma (the stack takes the folders joined by commas)"))},
 			},
 			"kms_key_arn": schema.StringAttribute{
 				Description: "KMS key ARN of the bucket files. For `bucket`. Not set: Stream finds it at plan, if the bucket and account are known then. Changing it replaces the resource.",
@@ -368,7 +370,8 @@ func (r *AWSLogSourceResource) ModifyPlan(ctx context.Context, req resource.Modi
 		}
 		changed := logSourceStackInputs(ctx, &plan, &resp.Diagnostics)
 		if !plan.RetryToken.Equal(state.RetryToken) {
-			if plan.Kind.ValueString() == "eks_org" && plan.OrganizationID.IsNull() {
+			// Unknown: the template may change, and the check below runs when the token is known (at apply).
+			if !plan.RetryToken.IsUnknown() && plan.Kind.ValueString() == "eks_org" && plan.OrganizationID.IsNull() {
 				resp.Diagnostics.AddAttributeError(path.Root("retry_token"), "No template updates without organization_id",
 					"Stream cannot read this StackSet, so it cannot give a newer template. Set organization_id (the connected organization) to get template updates.")
 				return

@@ -11,9 +11,12 @@ import (
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
+	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/provider"
 	"github.com/hashicorp/terraform-plugin-framework/providerserver"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-go/tfprotov6"
 	"github.com/hashicorp/terraform-plugin-go/tftypes"
@@ -574,6 +577,17 @@ func TestLogSourceRetryTokenUpdate(t *testing.T) {
 		}
 	})
 
+	t.Run("eks_org without organization_id, unknown token", func(t *testing.T) {
+		prior := lsState("eks_org")
+		plan := prior
+		plan.RetryToken = types.StringUnknown()
+		got, diags, _ := runLogSourceModifyPlan(t, nil, plan, &prior)
+		requireNoDiags(t, diags)
+		if !got.TemplateURL.IsUnknown() {
+			t.Errorf("template_url = %v, want unknown", got.TemplateURL)
+		}
+	})
+
 	found := func(latest string) fakeResponse {
 		return trpcOK(`{"state":"found","stack":{"stack_state":"failed","status":"UPDATE_ROLLBACK_COMPLETE","failure":null,"latest":` + latest + `,"instances":[]}}`)
 	}
@@ -1042,5 +1056,24 @@ func TestLogSourceModifyPlanRetriesTheBucketCheck(t *testing.T) {
 	_, _, f := runLogSourceModifyPlan(t, map[string][]fakeResponse{lsCheckKey: {trpcFail(400, "bad"), found}}, lsPlan("bucket"), nil)
 	if len(f.procedures()) != 1 {
 		t.Errorf("calls = %v", f.procedures())
+	}
+}
+
+// The stack takes the folders joined by commas, so a folder with a comma is refused.
+func TestLogSourceFoldersNoComma(t *testing.T) {
+	r := NewAWSLogSourceResource()
+	var sr resource.SchemaResponse
+	r.Schema(context.Background(), resource.SchemaRequest{}, &sr)
+	folders := sr.Schema.Attributes["folders"].(schema.ListAttribute)
+	for in, wantErr := range map[string]bool{"audit,archive/": true, "audit/": false} {
+		req := validator.ListRequest{Path: path.Root("folders"),
+			ConfigValue: types.ListValueMust(types.StringType, []attr.Value{types.StringValue(in)})}
+		var resp validator.ListResponse
+		for _, v := range folders.Validators {
+			v.ValidateList(context.Background(), req, &resp)
+		}
+		if resp.Diagnostics.HasError() != wantErr {
+			t.Errorf("%q: error = %v, want %v", in, resp.Diagnostics.HasError(), wantErr)
+		}
 	}
 }
