@@ -40,15 +40,17 @@ func TestVolumeScannerAckUpdateAcknowledgesTheNewVersion(t *testing.T) {
 	r := NewAWSVolumeScannerAckResource()
 	s := configured(t, r, c)
 
-	state, diags := doUpdate(t, r, s, volumeAckModel("1.16.0"), volumeAckModel("1.17.0"))
+	next := volumeAckModel("1.17.0")
+	next.ScanDataStores = types.BoolValue(true)
+	state, diags := doUpdate(t, r, s, volumeAckModel("1.16.0"), next)
 	requireNoDiags(t, diags)
 
 	api.expectCalls(apiCall{Method: http.MethodPut, URI: volumeAckPath, Body: map[string]interface{}{
-		"region": "us-east-1", "status": "deployed", "module_version": "1.17.0",
+		"region": "us-east-1", "status": "deployed", "module_version": "1.17.0", "scan_data_stores": true,
 	}})
 	var got AWSVolumeScannerAckResourceModel
 	getState(t, state, &got)
-	if got.ModuleVersion.ValueString() != "1.17.0" {
+	if got != next {
 		t.Errorf("state = %+v", got)
 	}
 }
