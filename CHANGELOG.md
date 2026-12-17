@@ -1,3 +1,10 @@
+## 1.17.0 (Unreleased)
+
+FEATURES:
+
+* **New Resource:** `streamsec_azure_connection`: connects an Azure tenant, its management groups or some of its subscriptions, and reads the events token for a collector.
+* **New Resource:** `streamsec_azure_connection_ack`: finishes the connection once its install in Azure exists (sign-in, logs, install check, subscriptions), continuing an apply that stopped midway.
+
 ## 1.16.0
 
 FEATURES:
