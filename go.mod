@@ -10,7 +10,10 @@ require (
 	github.com/machinebox/graphql v0.2.2
 )
 
-require github.com/hashicorp/terraform-plugin-go v0.23.0
+require (
+	github.com/hashicorp/terraform-plugin-framework-timeouts v0.4.1
+	github.com/hashicorp/terraform-plugin-go v0.23.0
+)
 
 require (
 	github.com/BurntSushi/toml v1.2.1 // indirect
