@@ -99,7 +99,7 @@ func trpcError(method, path string, status int, body []byte) *APIError {
 		} `json:"error"`
 	}
 	if json.Unmarshal(body, &parsed) != nil || parsed.Error.Message == "" {
-		return &APIError{Method: method, Path: path, StatusCode: status, Detail: errorDetail(body)}
+		return &APIError{Method: method, Path: path, StatusCode: status, Detail: errorDetail(body, nil)}
 	}
 	if parsed.Error.Data.HTTPStatus != 0 {
 		status = parsed.Error.Data.HTTPStatus
