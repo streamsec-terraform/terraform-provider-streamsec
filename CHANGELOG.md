@@ -1,3 +1,9 @@
+## 1.17.0 (Unreleased)
+
+ENHANCEMENTS:
+
+* resource/streamsec_aws_volume_scanner_ack: new optional `scan_data_stores` reports whether the install gave the scanner its data store permissions.
+
 ## 1.16.0
 
 FEATURES:

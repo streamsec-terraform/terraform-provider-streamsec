@@ -49,7 +49,7 @@ type volumeScannerAckRequest struct {
 	Region        string `json:"region"`
 	Status        string `json:"status"`
 	ModuleVersion string `json:"module_version"`
-	// Left out when unset, as before the attribute existed.
+	// Omitted when unset; the API reads that as false.
 	ScanDataStores *bool `json:"scan_data_stores,omitempty"`
 }
 
@@ -107,7 +107,7 @@ func (r *AWSVolumeScannerAckResource) Schema(ctx context.Context, req resource.S
 			},
 			"scan_data_stores": schema.BoolAttribute{
 				MarkdownDescription: "Whether the install gave the scanner its data store permissions, to sample S3 buckets, DynamoDB " +
-					"tables and RDS databases for sensitive data. Stream Security records it only where the feature is available.",
+					"tables and RDS databases for sensitive data. Unset is the same as false. Stream Security records it only where the feature is available.",
 				Optional: true,
 			},
 		},
