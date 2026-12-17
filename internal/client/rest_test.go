@@ -84,6 +84,22 @@ func TestAccountsPathEscapesEachSegment(t *testing.T) {
 	}
 }
 
+func TestAzureTenantsPathEscapesEachSegment(t *testing.T) {
+	cases := map[string]struct {
+		segments []string
+		want     string
+	}{
+		"collection": {nil, "/api/accounts/azure-tenants/"},
+		"connection": {[]string{"a/../b c"}, "/api/accounts/azure-tenants/a%2F..%2Fb%20c"},
+		"route":      {[]string{"c-1", "groups", "remove"}, "/api/accounts/azure-tenants/c-1/groups/remove"},
+	}
+	for name, tc := range cases {
+		if got := AzureTenantsPath(tc.segments...); got != tc.want {
+			t.Errorf("%s: AzureTenantsPath = %q, want %q", name, got, tc.want)
+		}
+	}
+}
+
 func TestDoRESTRequestSendsMethodPathHeadersAndJSONBody(t *testing.T) {
 	srv, captured := newRESTTestServer(t, http.StatusOK, `{"region":"us-east-1","status":"deployed"}`)
 	c := restTestClient(srv, "tok-123", "workspace-1")
@@ -214,6 +230,46 @@ func TestDoRESTRequestLongErrorBodyIsTruncated(t *testing.T) {
 	}
 	if len(apiErr.Detail) > 600 {
 		t.Errorf("Detail is %d bytes, want it truncated", len(apiErr.Detail))
+	}
+}
+
+func TestDoRESTRequestRedactsSecretsBeforeTheCap(t *testing.T) {
+	const secret = `Qx"8\é~😀<&-secret-value`
+	cases := []struct {
+		name string
+		body string
+	}{
+		{"plain, cut by the cap", `{"detail":"` + strings.Repeat("x", 500) + ` Qx\"8\\é~😀<&-secret-value"}`},
+		{"JSON-escaped in a list", `{"detail":[{"input":"Qx\"8\\é~😀<&-secret-value"}]}`},
+		{"JSON-escaped with HTML escapes", `{"error":{"input":"Qx\"8\\é~😀\u003c\u0026-secret-value"}}`},
+		{"JSON-escaped to ASCII", `{"detail":[{"input":"Qx\"8\\\u00e9~\ud83d\ude00<&-secret-value"}]}`},
+		{"JSON-escaped to ASCII with HTML escapes", `{"detail":[{"input":"Qx\"8\\\u00e9~\ud83d\ude00\u003c\u0026-secret-value"}]}`},
+		{"JSON-escaped to ASCII, cut by the cap", `{"detail":[{"msg":"` + strings.Repeat("x", 470) + `","input":"Qx\"8\\\u00e9~\ud83d\ude00<&-secret-value"}]}`},
+		{"plain text", "refused Qx\"8\\é~😀<&-secret-value"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, _ := newRESTTestServer(t, http.StatusUnprocessableEntity, tc.body)
+			err := restTestClient(srv, "tok", "ws").DoRESTRequest(context.Background(), http.MethodPost, "/api/x", nil, nil, "", secret)
+			var apiErr *APIError
+			if !errors.As(err, &apiErr) {
+				t.Fatalf("err = %v, want *APIError", err)
+			}
+			for _, part := range []string{"Qx", "secret-value", "😀", `\ud83d`} {
+				if strings.Contains(apiErr.Detail, part) {
+					t.Errorf("Detail = %q, holds %q of the secret", apiErr.Detail, part)
+				}
+			}
+		})
+	}
+}
+
+func TestDoRESTRequestKeepsADetailWithoutTheSecret(t *testing.T) {
+	srv, _ := newRESTTestServer(t, http.StatusUnprocessableEntity, `{"detail":[{"loc":["body"],"msg":"field required"}]}`)
+	err := restTestClient(srv, "tok", "ws").DoRESTRequest(context.Background(), http.MethodPost, "/api/x", nil, nil, "not-in-it")
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) || apiErr.Detail != `[{"loc":["body"],"msg":"field required"}]` {
+		t.Fatalf("err = %v, want the detail as Stream gave it", err)
 	}
 }
 
