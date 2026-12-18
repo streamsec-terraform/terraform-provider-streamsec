@@ -5,10 +5,13 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"sort"
 
 	"terraform-provider-streamsec/internal/client"
 
+	"github.com/hashicorp/terraform-plugin-framework-validators/setvalidator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
+	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
@@ -43,6 +46,7 @@ type AWSVolumeScannerAckResourceModel struct {
 	Region         types.String `tfsdk:"region"`
 	ModuleVersion  types.String `tfsdk:"module_version"`
 	ScanDataStores types.Bool   `tfsdk:"scan_data_stores"`
+	DataStoreTypes types.Set    `tfsdk:"data_store_types"`
 }
 
 type volumeScannerAckRequest struct {
@@ -51,6 +55,8 @@ type volumeScannerAckRequest struct {
 	ModuleVersion string `json:"module_version"`
 	// Omitted when unset; the API reads that as false.
 	ScanDataStores *bool `json:"scan_data_stores,omitempty"`
+	// Omitted when unset; the API reads that as every type.
+	DataStoreTypes []string `json:"data_store_types,omitempty"`
 }
 
 func volumeScannerAckHints(accountID string) statusHints {
@@ -110,6 +116,16 @@ func (r *AWSVolumeScannerAckResource) Schema(ctx context.Context, req resource.S
 					"tables and RDS databases for sensitive data. Unset is the same as false. Stream Security records it only where the feature is available.",
 				Optional: true,
 			},
+			"data_store_types": schema.SetAttribute{
+				MarkdownDescription: "With `scan_data_stores`: the store types the install's data permissions cover, of `s3`, `dynamodb` and `rds`. " +
+					"Unset is all three.",
+				ElementType: types.StringType,
+				Optional:    true,
+				Validators: []validator.Set{
+					setvalidator.SizeAtLeast(1),
+					setvalidator.ValueStringsAre(stringvalidator.OneOf("s3", "dynamodb", "rds")),
+				},
+			},
 		},
 	}
 }
@@ -161,10 +177,16 @@ func (r *AWSVolumeScannerAckResource) Delete(ctx context.Context, req resource.D
 }
 
 func (r *AWSVolumeScannerAckResource) acknowledge(ctx context.Context, data AWSVolumeScannerAckResourceModel, status string) error {
+	var diags diag.Diagnostics
+	storeTypes := setToStrings(ctx, data.DataStoreTypes, &diags)
+	if diags.HasError() {
+		return fmt.Errorf("reading data_store_types: %v", diags)
+	}
+	sort.Strings(storeTypes)
 	return r.client.DoRESTRequest(ctx, http.MethodPut,
 		client.AccountsPath(data.AccountID.ValueString(), "scanner-terraform-acknowledge"),
 		volumeScannerAckRequest{
 			Region: data.Region.ValueString(), Status: status, ModuleVersion: data.ModuleVersion.ValueString(),
-			ScanDataStores: data.ScanDataStores.ValueBoolPointer(),
+			ScanDataStores: data.ScanDataStores.ValueBoolPointer(), DataStoreTypes: storeTypes,
 		}, nil)
 }

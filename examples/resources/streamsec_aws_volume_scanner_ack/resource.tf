@@ -5,6 +5,8 @@ resource "streamsec_aws_volume_scanner_ack" "us_east_1" {
   region         = "us-east-1"
   module_version = "1.16.0"
 
-  # Set when the install gave the scanner its data store permissions.
+  # Set when the install gave the scanner its data store permissions,
+  # and the store types they cover (unset is all three).
   scan_data_stores = true
+  data_store_types = ["s3", "dynamodb", "rds"]
 }

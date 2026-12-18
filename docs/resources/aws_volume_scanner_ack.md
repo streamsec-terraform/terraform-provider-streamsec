@@ -20,8 +20,10 @@ resource "streamsec_aws_volume_scanner_ack" "us_east_1" {
   region         = "us-east-1"
   module_version = "1.16.0"
 
-  # Set when the install gave the scanner its data store permissions.
+  # Set when the install gave the scanner its data store permissions,
+  # and the store types they cover (unset is all three).
   scan_data_stores = true
+  data_store_types = ["s3", "dynamodb", "rds"]
 }
 ```
 
@@ -36,4 +38,5 @@ resource "streamsec_aws_volume_scanner_ack" "us_east_1" {
 
 ### Optional
 
+- `data_store_types` (Set of String) With `scan_data_stores`: the store types the install's data permissions cover, of `s3`, `dynamodb` and `rds`. Unset is all three.
 - `scan_data_stores` (Boolean) Whether the install gave the scanner its data store permissions, to sample S3 buckets, DynamoDB tables and RDS databases for sensitive data. Unset is the same as false. Stream Security records it only where the feature is available.
