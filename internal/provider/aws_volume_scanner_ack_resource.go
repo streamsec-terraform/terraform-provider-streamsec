@@ -12,6 +12,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework-validators/setvalidator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
+	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
@@ -117,11 +118,12 @@ func (r *AWSVolumeScannerAckResource) Schema(ctx context.Context, req resource.S
 				Optional: true,
 			},
 			"data_store_types": schema.SetAttribute{
-				MarkdownDescription: "With `scan_data_stores`: the store types the install's data permissions cover, of `s3`, `dynamodb` and `rds`. " +
+				MarkdownDescription: "With `scan_data_stores`, which it requires: the store types the install's data permissions cover, of `s3`, `dynamodb` and `rds`. " +
 					"Unset is all three.",
 				ElementType: types.StringType,
 				Optional:    true,
 				Validators: []validator.Set{
+					setvalidator.AlsoRequires(path.MatchRoot("scan_data_stores")),
 					setvalidator.SizeAtLeast(1),
 					setvalidator.ValueStringsAre(stringvalidator.OneOf("s3", "dynamodb", "rds")),
 				},
@@ -180,7 +182,7 @@ func (r *AWSVolumeScannerAckResource) acknowledge(ctx context.Context, data AWSV
 	var diags diag.Diagnostics
 	storeTypes := setToStrings(ctx, data.DataStoreTypes, &diags)
 	if diags.HasError() {
-		return fmt.Errorf("reading data_store_types: %v", diags)
+		return fmt.Errorf("reading data_store_types: %s", diags.Errors()[0].Detail())
 	}
 	sort.Strings(storeTypes)
 	return r.client.DoRESTRequest(ctx, http.MethodPut,

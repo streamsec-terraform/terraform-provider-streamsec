@@ -249,6 +249,11 @@ func TestScannerHubConfigValidation(t *testing.T) {
 		{"volume ack store types", "streamsec_aws_volume_scanner_ack", volumeAckTypes(strSet("s3", "rds")), ""},
 		{"volume ack store type unknown", "streamsec_aws_volume_scanner_ack", volumeAckTypes(strSet("s3", "ebs")), "data_store_types"},
 		{"volume ack no store types", "streamsec_aws_volume_scanner_ack", volumeAckTypes(strSet()), "data_store_types"},
+		{"volume ack store types without scan_data_stores", "streamsec_aws_volume_scanner_ack", func() map[string]tftypes.Value {
+			attrs := volumeAckTypes(strSet("s3"))
+			attrs["scan_data_stores"] = nullBool
+			return attrs
+		}(), "data_store_types"},
 		{"volume ack ok", "streamsec_aws_volume_scanner_ack",
 			map[string]tftypes.Value{"account_id": str("acc-1"), "region": str("us-gov-west-1"), "module_version": str("1.16.0"), "scan_data_stores": nullBool, "data_store_types": nullStrSet}, ""},
 		{"azure ack ok", "streamsec_azure_volume_scanner_ack", azureAck(azureAccount, azureSubscription, "1.6.0", str("streamsec-scanner-tf(prod)_1")), ""},

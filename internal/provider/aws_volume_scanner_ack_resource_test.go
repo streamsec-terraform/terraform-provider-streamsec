@@ -129,6 +129,40 @@ func TestVolumeScannerAckDeleteAcknowledgesUninstalled(t *testing.T) {
 	}})
 }
 
+func TestVolumeScannerAckDeleteSendsTheStoreTypesFromState(t *testing.T) {
+	api, c := newFakeAPI(t, map[string]fakeResponse{"PUT " + volumeAckPath: {200, `{}`}})
+	r := NewAWSVolumeScannerAckResource()
+	s := configured(t, r, c)
+	model := volumeAckModel("1.17.0")
+	model.ScanDataStores = types.BoolValue(true)
+	model.DataStoreTypes = types.SetValueMust(types.StringType, []attr.Value{types.StringValue("s3"), types.StringValue("dynamodb")})
+
+	requireNoDiags(t, doDelete(t, r, s, model))
+
+	api.expectCalls(apiCall{Method: http.MethodPut, URI: volumeAckPath, Body: map[string]interface{}{
+		"region": "us-east-1", "status": "uninstalled", "module_version": "1.17.0", "scan_data_stores": true,
+		"data_store_types": []string{"dynamodb", "s3"},
+	}})
+}
+
+func TestVolumeScannerAckUpdateLeavesOutRemovedStoreTypes(t *testing.T) {
+	api, c := newFakeAPI(t, map[string]fakeResponse{"PUT " + volumeAckPath: {200, `{}`}})
+	r := NewAWSVolumeScannerAckResource()
+	s := configured(t, r, c)
+	prior := volumeAckModel("1.17.0")
+	prior.ScanDataStores = types.BoolValue(true)
+	prior.DataStoreTypes = types.SetValueMust(types.StringType, []attr.Value{types.StringValue("rds")})
+	next := volumeAckModel("1.17.0")
+	next.ScanDataStores = types.BoolValue(true)
+
+	_, diags := doUpdate(t, r, s, prior, next)
+	requireNoDiags(t, diags)
+
+	api.expectCalls(apiCall{Method: http.MethodPut, URI: volumeAckPath, Body: map[string]interface{}{
+		"region": "us-east-1", "status": "deployed", "module_version": "1.17.0", "scan_data_stores": true,
+	}})
+}
+
 func TestVolumeScannerAckReadKeepsStateWithoutCalls(t *testing.T) {
 	api, c := newFakeAPI(t, nil)
 	r := NewAWSVolumeScannerAckResource()
