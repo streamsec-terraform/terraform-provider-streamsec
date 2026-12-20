@@ -116,6 +116,7 @@ func TestScannerAccessAckUpdateAcknowledgesTheDataRole(t *testing.T) {
 	}
 }
 
+// A deployed ack without the data role clears Stream Security's recorded grant.
 func TestScannerAccessAckUpdateRemovingTheDataRoleSendsTodaysBody(t *testing.T) {
 	api, c := newFakeAPI(t, map[string]fakeResponse{"PUT " + accessAckPath: {200, `{}`}})
 	r := NewAWSScannerAccessAckResource()
