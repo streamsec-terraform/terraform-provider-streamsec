@@ -91,6 +91,8 @@ func TestScannerHubSchemasAsTerraformSeesThem(t *testing.T) {
 		{"resource streamsec_aws_scanner_access_ack", resp.ResourceSchemas["streamsec_aws_scanner_access_ack"], map[string]wantAttribute{
 			"hub_account_id":         {typ: tftypes.String, required: true},
 			"spoke_cloud_account_id": {typ: tftypes.String, required: true},
+			"scan_data_stores":       {typ: tftypes.Bool, optional: true},
+			"data_store_types":       {typ: stringSetType, optional: true},
 		}},
 		{"resource streamsec_azure_volume_scanner_ack", resp.ResourceSchemas["streamsec_azure_volume_scanner_ack"], map[string]wantAttribute{
 			"account_id":      {typ: tftypes.String, required: true},
@@ -170,6 +172,12 @@ func volumeAckTypes(storeTypes tftypes.Value) map[string]tftypes.Value {
 	}
 }
 
+func accessAckData(scan, storeTypes tftypes.Value) map[string]tftypes.Value {
+	return map[string]tftypes.Value{
+		"hub_account_id": str("hub-1"), "spoke_cloud_account_id": str("444455556666"), "scan_data_stores": scan, "data_store_types": storeTypes,
+	}
+}
+
 func azureAck(accountID, subscriptionID, version string, resourceGroup tftypes.Value) map[string]tftypes.Value {
 	return map[string]tftypes.Value{
 		"account_id": str(accountID), "subscription_id": str(subscriptionID), "module_version": str(version), "resource_group": resourceGroup,
@@ -223,9 +231,12 @@ func TestScannerHubConfigValidation(t *testing.T) {
 		{"azure hub subscription in uppercase", "streamsec_azure_scanner_hub", azureHub(azureAccount, "ABCDEF00-1111-2222-3333-444444444444", "all", nullStrSet), "subscription_id"},
 		{"azure hub covered subscription not a GUID", "streamsec_azure_scanner_hub", azureHub(azureAccount, azureSubscription, "selected", strSet("production")), "subscription_ids"},
 		{"spoke id is 12 digits", "streamsec_aws_scanner_access_ack",
-			map[string]tftypes.Value{"hub_account_id": str("hub-1"), "spoke_cloud_account_id": str("4444")}, "spoke_cloud_account_id"},
-		{"spoke ok", "streamsec_aws_scanner_access_ack",
-			map[string]tftypes.Value{"hub_account_id": str("hub-1"), "spoke_cloud_account_id": str("444455556666")}, ""},
+			map[string]tftypes.Value{"hub_account_id": str("hub-1"), "spoke_cloud_account_id": str("4444"), "scan_data_stores": nullBool, "data_store_types": nullStrSet}, "spoke_cloud_account_id"},
+		{"spoke ok", "streamsec_aws_scanner_access_ack", accessAckData(nullBool, nullStrSet), ""},
+		{"access ack store types", "streamsec_aws_scanner_access_ack", accessAckData(tftypes.NewValue(tftypes.Bool, true), strSet("s3", "rds")), ""},
+		{"access ack store type unknown", "streamsec_aws_scanner_access_ack", accessAckData(tftypes.NewValue(tftypes.Bool, true), strSet("s3", "ebs")), "data_store_types"},
+		{"access ack no store types", "streamsec_aws_scanner_access_ack", accessAckData(tftypes.NewValue(tftypes.Bool, true), strSet()), "data_store_types"},
+		{"access ack store types without scan_data_stores", "streamsec_aws_scanner_access_ack", accessAckData(nullBool, strSet("s3")), "data_store_types"},
 		{"region shape", "streamsec_aws_volume_scanner_ack",
 			map[string]tftypes.Value{"account_id": str("acc-1"), "region": str("US East 1"), "module_version": str("1.16.0"), "scan_data_stores": nullBool, "data_store_types": nullStrSet}, "region"},
 		// The format the Stream API accepts: v?MAJOR.MINOR.PATCH(-pre)?(+build)?, at most 64 characters.
@@ -313,7 +324,7 @@ func TestScannerHubPlanReplacesOnIdentityChanges(t *testing.T) {
 		return map[string]tftypes.Value{"account_id": str(accountID), "region": str(region), "module_version": str(version), "scan_data_stores": nullBool, "data_store_types": nullStrSet}
 	}
 	accessAck := func(hubID, spoke string) map[string]tftypes.Value {
-		return map[string]tftypes.Value{"hub_account_id": str(hubID), "spoke_cloud_account_id": str(spoke)}
+		return map[string]tftypes.Value{"hub_account_id": str(hubID), "spoke_cloud_account_id": str(spoke), "scan_data_stores": nullBool, "data_store_types": nullStrSet}
 	}
 
 	cases := []struct {
@@ -335,6 +346,10 @@ func TestScannerHubPlanReplacesOnIdentityChanges(t *testing.T) {
 		}(), ""},
 		{"access ack hub", "streamsec_aws_scanner_access_ack", accessAck("hub-1", "444455556666"), accessAck("hub-2", "444455556666"), "hub_account_id"},
 		{"access ack spoke", "streamsec_aws_scanner_access_ack", accessAck("hub-1", "444455556666"), accessAck("hub-1", "777788889999"), "spoke_cloud_account_id"},
+		{"access ack data role", "streamsec_aws_scanner_access_ack", accessAck("hub-1", "444455556666"),
+			accessAckData(tftypes.NewValue(tftypes.Bool, true), strSet("s3")), ""},
+		{"access ack store types", "streamsec_aws_scanner_access_ack", accessAckData(tftypes.NewValue(tftypes.Bool, true), strSet("s3")),
+			accessAckData(tftypes.NewValue(tftypes.Bool, true), strSet("s3", "rds")), ""},
 		{"azure ack tenant", "streamsec_azure_volume_scanner_ack", azureAck(azureAccount, azureSubscription, "1.6.0", nullStr),
 			azureAck("64b7f9a1c2d3e4f5a6b7c8d0", azureSubscription, "1.6.0", nullStr), "account_id"},
 		{"azure ack subscription", "streamsec_azure_volume_scanner_ack", azureAck(azureAccount, azureSubscription, "1.6.0", nullStr),
@@ -395,7 +410,7 @@ func TestScannerAccessAckPlanKeepsSpokeWhileUnknown(t *testing.T) {
 	schema := resp.ResourceSchemas["streamsec_aws_scanner_access_ack"]
 	unknown := tftypes.NewValue(tftypes.String, tftypes.UnknownValue)
 	existing := tftypes.NewValue(schema.ValueType(), map[string]tftypes.Value{
-		"hub_account_id": str("hub-1"), "spoke_cloud_account_id": str("444455556666"),
+		"hub_account_id": str("hub-1"), "spoke_cloud_account_id": str("444455556666"), "scan_data_stores": nullBool, "data_store_types": nullStrSet,
 	})
 
 	cases := []struct {
@@ -417,7 +432,9 @@ func TestScannerAccessAckPlanKeepsSpokeWhileUnknown(t *testing.T) {
 			if err != nil {
 				t.Fatalf("NewDynamicValue: %s", err)
 			}
-			config := objectValue(t, schema, map[string]tftypes.Value{"hub_account_id": str(tc.hub), "spoke_cloud_account_id": unknown})
+			config := objectValue(t, schema, map[string]tftypes.Value{
+				"hub_account_id": str(tc.hub), "spoke_cloud_account_id": unknown, "scan_data_stores": nullBool, "data_store_types": nullStrSet,
+			})
 			out, err := server.PlanResourceChange(context.Background(), &tfprotov6.PlanResourceChangeRequest{
 				TypeName:         "streamsec_aws_scanner_access_ack",
 				PriorState:       &prior,

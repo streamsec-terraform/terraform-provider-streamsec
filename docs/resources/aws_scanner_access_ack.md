@@ -3,12 +3,12 @@
 page_title: "streamsec_aws_scanner_access_ack Resource - terraform-provider-streamsec"
 subcategory: ""
 description: |-
-  Acknowledges that an AWS account (a spoke) has the StreamScannerSpokeRole a hub's scanner assumes to scan it, as the CloudFormation scanner access stack does. Destroying it reports the role uninstalled. Used by the volume-scanner-access module of terraform-streamsec-aws-account.
+  Acknowledges that an AWS account (a spoke) has the StreamScannerSpokeRole a hub's scanner assumes to scan it, as the CloudFormation scanner access stack does, and with scan_data_stores, its data role. Destroying it reports the role uninstalled. Used by the volume-scanner-access module of terraform-streamsec-aws-account.
 ---
 
 # streamsec_aws_scanner_access_ack (Resource)
 
-Acknowledges that an AWS account (a spoke) has the `StreamScannerSpokeRole` a hub's scanner assumes to scan it, as the CloudFormation scanner access stack does. Destroying it reports the role uninstalled. Used by the `volume-scanner-access` module of `terraform-streamsec-aws-account`.
+Acknowledges that an AWS account (a spoke) has the `StreamScannerSpokeRole` a hub's scanner assumes to scan it, as the CloudFormation scanner access stack does, and with `scan_data_stores`, its data role. Destroying it reports the role uninstalled. Used by the `volume-scanner-access` module of `terraform-streamsec-aws-account`.
 
 ## Example Usage
 
@@ -19,7 +19,12 @@ resource "streamsec_aws_scanner_access_ack" "dev" {
   hub_account_id         = streamsec_aws_scanner_hub.security.account_id
   spoke_cloud_account_id = "444455556666"
 
-  depends_on = [aws_iam_role.stream_scanner_spoke]
+  # Set when the spoke also has the data role, and the store types it covers
+  # (unset is all three).
+  scan_data_stores = true
+  data_store_types = ["s3", "dynamodb"]
+
+  depends_on = [aws_iam_role.stream_scanner_spoke, aws_iam_role.stream_scanner_spoke_data]
 }
 ```
 
@@ -30,3 +35,8 @@ resource "streamsec_aws_scanner_access_ack" "dev" {
 
 - `hub_account_id` (String) The Stream Security id of the hub's AWS account (`streamsec_aws_scanner_hub.<name>.account_id`). Changing it replaces the resource.
 - `spoke_cloud_account_id` (String) The 12-digit AWS account id of the spoke the role is in. Changing it replaces the resource; while it is unknown at plan, the id in state is kept.
+
+### Optional
+
+- `data_store_types` (Set of String) With `scan_data_stores`, which it requires: the store types the data role covers, of `s3`, `dynamodb` and `rds`. Unset is all three. Changing it acknowledges again in place.
+- `scan_data_stores` (Boolean) Whether the spoke also has the data role (`StreamScannerSpokeDataRole`), which lets the hub's scanner sample its S3 buckets, DynamoDB tables and RDS databases for sensitive data. Unset is the same as false. Stream Security records it only where the feature is available. Changing it acknowledges again in place.

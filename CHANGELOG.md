@@ -3,6 +3,7 @@
 ENHANCEMENTS:
 
 * resource/streamsec_aws_volume_scanner_ack: new optional `scan_data_stores` reports whether the install gave the scanner its data store permissions, and new optional `data_store_types` reports which store types they cover.
+* resource/streamsec_aws_scanner_access_ack: new optional `scan_data_stores` and `data_store_types` report whether the spoke also has the data role, and which store types it covers. Changing them acknowledges again in place.
 
 ## 1.16.0
 
