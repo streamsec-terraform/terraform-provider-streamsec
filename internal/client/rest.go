@@ -8,8 +8,10 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"sort"
 	"strings"
 	"time"
+	"unicode/utf16"
 	"unicode/utf8"
 
 	"github.com/hashicorp/terraform-plugin-log/tflog"
@@ -33,6 +35,7 @@ type APIError struct {
 	StatusCode int
 	// Detail is the reason given: the body's "detail" field, else its "error" field, else the body itself.
 	Detail string
+	ID     string
 }
 
 func (e *APIError) Error() string {
@@ -46,18 +49,26 @@ func (e *APIError) Error() string {
 // AccountsPath is the Stream API's REST path to one of its /accounts routes,
 // /api/accounts/accounts/<segments>, with each segment escaped.
 func AccountsPath(segments ...string) string {
+	return "/api/accounts/accounts/" + escapedPath(segments)
+}
+
+func AzureTenantsPath(segments ...string) string {
+	return "/api/accounts/azure-tenants/" + escapedPath(segments)
+}
+
+func escapedPath(segments []string) string {
 	escaped := make([]string, len(segments))
 	for i, segment := range segments {
 		escaped[i] = url.PathEscape(segment)
 	}
-	return "/api/accounts/accounts/" + strings.Join(escaped, "/")
+	return strings.Join(escaped, "/")
 }
 
 // DoRESTRequest calls https://<host><path> with the credentials DoRequest sends: the
 // api token or login token as the bearer token, and the workspace as the customer header.
 // A non-nil body is sent as JSON, and a 2xx answer is decoded into a non-nil out.
 // Any other answer is returned as an *APIError.
-func (c *Client) DoRESTRequest(ctx context.Context, method, path string, body, out interface{}) error {
+func (c *Client) DoRESTRequest(ctx context.Context, method, path string, body, out interface{}, secrets ...string) error {
 	var reqBody io.Reader
 	if body != nil {
 		encoded, err := json.Marshal(body)
@@ -95,7 +106,7 @@ func (c *Client) DoRESTRequest(ctx context.Context, method, path string, body, o
 		if err != nil {
 			return fmt.Errorf("reading the %s %s answer: %w", method, path, err)
 		}
-		return &APIError{Method: method, Path: path, StatusCode: resp.StatusCode, Detail: errorDetail(respBody)}
+		return &APIError{Method: method, Path: path, StatusCode: resp.StatusCode, Detail: errorDetail(respBody, secrets), ID: detailsID(respBody)}
 	}
 	if out != nil {
 		// Stream Security answers {"status": "OK", "data": <answer>}.
@@ -121,7 +132,17 @@ func (c *Client) httpClient() *http.Client {
 	return defaultHTTPClient
 }
 
-func errorDetail(body []byte) string {
+func detailsID(body []byte) string {
+	var parsed struct {
+		Details struct {
+			ID string `json:"id"`
+		} `json:"details"`
+	}
+	_ = json.Unmarshal(body, &parsed)
+	return parsed.Details.ID
+}
+
+func errorDetail(body []byte, secrets []string) string {
 	text := strings.TrimSpace(string(body))
 	var parsed struct {
 		Detail json.RawMessage `json:"detail"`
@@ -141,6 +162,7 @@ func errorDetail(body []byte) string {
 			break
 		}
 	}
+	text = Redact(text, secrets...)
 	if len(text) > maxErrorDetail {
 		cut := maxErrorDetail
 		for cut > 0 && !utf8.RuneStart(text[cut]) {
@@ -149,4 +171,48 @@ func errorDetail(body []byte) string {
 		text = text[:cut] + "..."
 	}
 	return text
+}
+
+func Redact(text string, secrets ...string) string {
+	for _, secret := range secrets {
+		if secret == "" {
+			continue
+		}
+		for _, spelling := range secretSpellings(secret) {
+			text = strings.ReplaceAll(text, spelling, "(redacted)")
+		}
+	}
+	return text
+}
+
+func secretSpellings(secret string) []string {
+	escaped, htmlEscaped := jsonEscaped(secret, false), jsonEscaped(secret, true)
+	spellings := []string{secret, escaped, htmlEscaped, asciiEscaped(escaped), asciiEscaped(htmlEscaped)}
+	sort.SliceStable(spellings, func(i, j int) bool { return len(spellings[i]) > len(spellings[j]) })
+	return spellings
+}
+
+func jsonEscaped(value string, escapeHTML bool) string {
+	var encoded bytes.Buffer
+	encoder := json.NewEncoder(&encoded)
+	encoder.SetEscapeHTML(escapeHTML)
+	_ = encoder.Encode(value)
+	quoted := strings.TrimSuffix(encoded.String(), "\n")
+	return quoted[1 : len(quoted)-1]
+}
+
+func asciiEscaped(text string) string {
+	var escaped strings.Builder
+	for _, r := range text {
+		switch {
+		case r < utf8.RuneSelf:
+			escaped.WriteRune(r)
+		case r > 0xFFFF:
+			high, low := utf16.EncodeRune(r)
+			fmt.Fprintf(&escaped, `\u%04x\u%04x`, high, low)
+		default:
+			fmt.Fprintf(&escaped, `\u%04x`, r)
+		}
+	}
+	return escaped.String()
 }
