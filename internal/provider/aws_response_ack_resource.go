@@ -202,6 +202,9 @@ func (r *AWSResponseAckResource) Create(ctx context.Context, req resource.Create
 				}
 			}
 			data.ID = types.StringValue(account["_id"].(string))
+			if !requireTokens(account, data.CloudAccountID.ValueString(), &resp.Diagnostics, "lightlytics_collection_token") {
+				return
+			}
 			data.StreamsecCollectionToken = types.StringValue(account["lightlytics_collection_token"].(string))
 			accountFound = true
 		}
@@ -323,7 +326,7 @@ func (r *AWSResponseAckResource) Read(ctx context.Context, req resource.ReadRequ
 			}
 
 			data.ID = types.StringValue(account["_id"].(string))
-			data.StreamsecCollectionToken = types.StringValue(account["lightlytics_collection_token"].(string))
+			data.StreamsecCollectionToken = keptToken(account["lightlytics_collection_token"], data.StreamsecCollectionToken)
 			data.RoleARN = types.StringValue(account["remediation"].(map[string]interface{})["role_arn"].(string))
 			data.ExternalId = types.StringValue(account["remediation"].(map[string]interface{})["external_id"].(string))
 			data.RunbookList = utils.ConvertInterfaceToTypesList((account["remediation"].(map[string]interface{})["runbook_list"].([]interface{})))
@@ -392,6 +395,9 @@ func (r *AWSResponseAckResource) Update(ctx context.Context, req resource.Update
 		account := acc.(map[string]interface{})
 		if account["cloud_account_id"].(string) == data.CloudAccountID.ValueString() {
 			data.ID = types.StringValue(account["_id"].(string))
+			if !requireTokens(account, data.CloudAccountID.ValueString(), &resp.Diagnostics, "lightlytics_collection_token") {
+				return
+			}
 			data.StreamsecCollectionToken = types.StringValue(account["lightlytics_collection_token"].(string))
 			accountFound = true
 		}

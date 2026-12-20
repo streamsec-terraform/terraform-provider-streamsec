@@ -132,7 +132,9 @@ func (r *GCPProjectResource) Create(ctx context.Context, req resource.CreateRequ
 
 	account := res["createAccount"].(map[string]interface{})
 	data.ID = types.StringValue(account["_id"].(string))
-	data.AccountToken = types.StringValue(account["account_token"].(string))
+	data.AccountToken = accountString(account["account_token"])
+	// Saved even so, so that Terraform tracks the account it created.
+	requireTokens(account, data.CloudAccountID.ValueString(), &resp.Diagnostics, "account_token")
 
 	// Write logs using the tflog package
 	// Documentation: https://terraform.io/plugin/log
@@ -184,7 +186,7 @@ func (r *GCPProjectResource) Read(ctx context.Context, req resource.ReadRequest,
 			}
 			data.ID = types.StringValue(account["_id"].(string))
 			data.DisplayName = types.StringValue(account["display_name"].(string))
-			data.AccountToken = types.StringValue(account["account_token"].(string))
+			data.AccountToken = keptToken(account["account_token"], data.AccountToken)
 			accountFound = true
 		}
 	}
