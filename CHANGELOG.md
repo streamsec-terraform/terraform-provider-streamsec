@@ -1,4 +1,4 @@
-## 1.16.1 (Unreleased)
+## 1.16.1
 
 BUG FIXES:
 
