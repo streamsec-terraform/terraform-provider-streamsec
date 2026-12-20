@@ -2,6 +2,7 @@ package provider
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
@@ -59,6 +60,33 @@ func TestAckWithHiddenTokenFailsBeforeTheAck(t *testing.T) {
 			plan := tfsdk.Plan{Schema: s, Raw: rawOf(t, s.Type().TerraformType(context.Background()), map[string]string{tc.idAttr: "123456789012"})}
 			resp := &resource.CreateResponse{State: nullState(s)}
 			r.Create(context.Background(), resource.CreateRequest{Plan: plan, Config: tfsdk.Config{Schema: s, Raw: plan.Raw}}, resp)
+
+			requireError(t, resp.Diagnostics, tc.field, "123456789012", "full-access API token")
+			api.expectCalls(apiCall{Method: "POST", URI: "/graphql", AnyBody: true}) // the account lookup, no ack
+		})
+	}
+}
+
+func TestAckUpdateWithHiddenTokenFailsBeforeTheAck(t *testing.T) {
+	cases := []struct {
+		name  string
+		new   func() resource.Resource
+		field string
+	}{
+		{"aws_account_ack", NewAWSAccountAckResource, "account_auth_token"},
+		{"aws_response_ack", NewAWSResponseAckResource, "lightlytics_collection_token"},
+		{"gcp_response_ack", NewGCPResponseAckResource, "account_token"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			api, c := newFakeAPI(t, map[string]fakeResponse{"POST /graphql": accountsAnswer(`[{"_id":"acc-1","cloud_account_id":"123456789012"}]`)})
+			r := tc.new()
+			s := configured(t, r, c)
+			raw := rawOf(t, s.Type().TerraformType(context.Background()), map[string]string{"cloud_account_id": "123456789012", "id": "acc-1"})
+			state := tfsdk.State{Schema: s, Raw: raw}
+			plan := tfsdk.Plan{Schema: s, Raw: raw}
+			resp := &resource.UpdateResponse{State: state}
+			r.Update(context.Background(), resource.UpdateRequest{Plan: plan, State: state, Config: tfsdk.Config{Schema: s, Raw: raw}}, resp)
 
 			requireError(t, resp.Diagnostics, tc.field, "123456789012", "full-access API token")
 			api.expectCalls(apiCall{Method: "POST", URI: "/graphql", AnyBody: true}) // the account lookup, no ack
@@ -143,6 +171,9 @@ func TestCreateWithHiddenTokensSavesTheAccountAndFails(t *testing.T) {
 			r.Create(context.Background(), resource.CreateRequest{Plan: plan, Config: tfsdk.Config{Schema: s, Raw: plan.Raw}}, resp)
 
 			requireError(t, resp.Diagnostics, append(tc.fields, "123456789012", "full-access API token")...)
+			if text := diagsText(resp.Diagnostics.Warnings()); !strings.Contains(text, "tainted") {
+				t.Errorf("warnings = %q, want the tainted-account note", text)
+			}
 			if got := stringAttr(t, resp.State, "id"); got.ValueString() != "acc-1" {
 				t.Errorf("id in state = %s, want the created account", got)
 			}

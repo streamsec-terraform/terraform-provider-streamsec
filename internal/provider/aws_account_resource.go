@@ -189,7 +189,7 @@ func (r *AWSAccountResource) Create(ctx context.Context, req resource.CreateRequ
 	data.StreamSecCollectionToken = accountString(account["lightlytics_collection_token"])
 	data.AccountAuthToken = accountString(account["account_auth_token"])
 	// Saved even so, so that Terraform tracks the account it created.
-	requireTokens(account, data.CloudAccountID.ValueString(), &resp.Diagnostics, "template_url", "lightlytics_collection_token", "account_auth_token")
+	requireCreatedTokens(account, data.CloudAccountID.ValueString(), &resp.Diagnostics, "template_url", "lightlytics_collection_token", "account_auth_token")
 
 	// Write logs using the tflog package
 	// Documentation: https://terraform.io/plugin/log

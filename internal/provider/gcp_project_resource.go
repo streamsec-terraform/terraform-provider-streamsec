@@ -134,7 +134,7 @@ func (r *GCPProjectResource) Create(ctx context.Context, req resource.CreateRequ
 	data.ID = types.StringValue(account["_id"].(string))
 	data.AccountToken = accountString(account["account_token"])
 	// Saved even so, so that Terraform tracks the account it created.
-	requireTokens(account, data.CloudAccountID.ValueString(), &resp.Diagnostics, "account_token")
+	requireCreatedTokens(account, data.CloudAccountID.ValueString(), &resp.Diagnostics, "account_token")
 
 	// Write logs using the tflog package
 	// Documentation: https://terraform.io/plugin/log

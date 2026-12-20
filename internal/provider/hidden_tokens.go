@@ -26,6 +26,13 @@ func requireTokens(account map[string]interface{}, cloudAccountID string, diags 
 	return false
 }
 
+// requireCreatedTokens is requireTokens for an account just created: its state is saved, so Terraform taints it.
+func requireCreatedTokens(account map[string]interface{}, cloudAccountID string, diags *diag.Diagnostics, fields ...string) {
+	if !requireTokens(account, cloudAccountID, diags, fields...) {
+		diags.AddWarning("Account saved as tainted", fmt.Sprintf("Terraform keeps account %s as tainted: apply again with credentials that can read ingest tokens to re-create it.", cloudAccountID))
+	}
+}
+
 // keptToken is the value Stream Security returned, or the one already in state when it returned none.
 func keptToken(v interface{}, prior types.String) types.String {
 	if s, ok := v.(string); ok {
