@@ -133,7 +133,9 @@ func (r *AzureTenantResource) Create(ctx context.Context, req resource.CreateReq
 
 	account := res["createAccount"].(map[string]interface{})
 	data.ID = types.StringValue(account["_id"].(string))
-	data.AccountToken = types.StringValue(account["account_token"].(string))
+	data.AccountToken = accountString(account["account_token"])
+	// Saved even so, so that Terraform tracks the account it created.
+	requireCreatedTokens(account, data.CloudAccountID.ValueString(), &resp.Diagnostics, "account_token")
 
 	// Write logs using the tflog package
 	// Documentation: https://terraform.io/plugin/log
@@ -189,7 +191,7 @@ func (r *AzureTenantResource) Read(ctx context.Context, req resource.ReadRequest
 			}
 			data.ID = types.StringValue(account["_id"].(string))
 			data.DisplayName = types.StringValue(account["display_name"].(string))
-			data.AccountToken = types.StringValue(account["account_token"].(string))
+			data.AccountToken = keptToken(account["account_token"], data.AccountToken)
 			accountFound = true
 		}
 	}

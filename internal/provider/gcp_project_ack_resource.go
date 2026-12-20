@@ -139,14 +139,16 @@ func (r *GCPProjectAckResource) Create(ctx context.Context, req resource.CreateR
 
 		account := acc.(map[string]interface{})
 		if cloudAccountID, _ := account["cloud_account_id"].(string); cloudAccountID == data.CloudAccountID.ValueString() {
+			if !requireTokens(account, data.CloudAccountID.ValueString(), &resp.Diagnostics, "account_token") {
+				return
+			}
 			id, idOK := account["_id"].(string)
-			accountToken, tokenOK := account["account_token"].(string)
-			if !idOK || !tokenOK {
-				resp.Diagnostics.AddError("Incomplete account", fmt.Sprintf("Project %s was found in Stream.Security API without an id or account token.", data.CloudAccountID.ValueString()))
+			if !idOK {
+				resp.Diagnostics.AddError("Incomplete account", fmt.Sprintf("Project %s was found in Stream.Security API without an id.", data.CloudAccountID.ValueString()))
 				return
 			}
 			data.ID = types.StringValue(id)
-			data.AccountToken = types.StringValue(accountToken)
+			data.AccountToken = types.StringValue(account["account_token"].(string))
 			accountFound = true
 		}
 	}

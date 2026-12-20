@@ -164,6 +164,9 @@ func (r *GCPResponseAckResource) Create(ctx context.Context, req resource.Create
 				}
 			}
 			data.ID = types.StringValue(account["_id"].(string))
+			if !requireTokens(account, data.CloudAccountID.ValueString(), &resp.Diagnostics, "account_token") {
+				return
+			}
 			data.AccountToken = types.StringValue(account["account_token"].(string))
 			accountFound = true
 		}
@@ -272,7 +275,7 @@ func (r *GCPResponseAckResource) Read(ctx context.Context, req resource.ReadRequ
 			}
 
 			data.ID = types.StringValue(account["_id"].(string))
-			data.AccountToken = types.StringValue(account["account_token"].(string))
+			data.AccountToken = keptToken(account["account_token"], data.AccountToken)
 			data.RunbookList = utils.ConvertInterfaceToTypesList((account["remediation"].(map[string]interface{})["runbook_list"].([]interface{})))
 			data.Location = types.StringValue(account["remediation"].(map[string]interface{})["location"].(string))
 			data.TemplateVersion = types.StringValue(account["remediation"].(map[string]interface{})["template_version"].(string))
@@ -328,6 +331,9 @@ func (r *GCPResponseAckResource) Update(ctx context.Context, req resource.Update
 		account := acc.(map[string]interface{})
 		if account["cloud_account_id"].(string) == data.CloudAccountID.ValueString() {
 			data.ID = types.StringValue(account["_id"].(string))
+			if !requireTokens(account, data.CloudAccountID.ValueString(), &resp.Diagnostics, "account_token") {
+				return
+			}
 			data.AccountToken = types.StringValue(account["account_token"].(string))
 			accountFound = true
 		}

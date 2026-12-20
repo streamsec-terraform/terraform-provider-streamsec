@@ -164,6 +164,9 @@ func (r *AWSRealTimeEventsAckResource) Create(ctx context.Context, req resource.
 				}
 			}
 			data.ID = types.StringValue(account["_id"].(string))
+			if !requireTokens(account, data.CloudAccountID.ValueString(), &resp.Diagnostics, "lightlytics_collection_token") {
+				return
+			}
 			data.StreamsecCollectionToken = types.StringValue(account["lightlytics_collection_token"].(string))
 			accountFound = true
 		}
@@ -278,7 +281,7 @@ func (r *AWSRealTimeEventsAckResource) Read(ctx context.Context, req resource.Re
 				return
 			}
 			data.ID = types.StringValue(account["_id"].(string))
-			data.StreamsecCollectionToken = types.StringValue(account["lightlytics_collection_token"].(string))
+			data.StreamsecCollectionToken = keptToken(account["lightlytics_collection_token"], data.StreamsecCollectionToken)
 			accountFound = true
 		}
 	}

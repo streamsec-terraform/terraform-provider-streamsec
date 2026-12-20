@@ -184,10 +184,12 @@ func (r *AWSAccountResource) Create(ctx context.Context, req resource.CreateRequ
 
 	account := res["createAccount"].(map[string]interface{})
 	data.ID = types.StringValue(account["_id"].(string))
-	data.TemplateURL = types.StringValue(account["template_url"].(string))
+	data.TemplateURL = accountString(account["template_url"])
 	data.ExternalID = types.StringValue(account["external_id"].(string))
-	data.StreamSecCollectionToken = types.StringValue(account["lightlytics_collection_token"].(string))
-	data.AccountAuthToken = types.StringValue(account["account_auth_token"].(string))
+	data.StreamSecCollectionToken = accountString(account["lightlytics_collection_token"])
+	data.AccountAuthToken = accountString(account["account_auth_token"])
+	// Saved even so, so that Terraform tracks the account it created.
+	requireCreatedTokens(account, data.CloudAccountID.ValueString(), &resp.Diagnostics, "template_url", "lightlytics_collection_token", "account_auth_token")
 
 	// Write logs using the tflog package
 	// Documentation: https://terraform.io/plugin/log
@@ -244,10 +246,10 @@ func (r *AWSAccountResource) Read(ctx context.Context, req resource.ReadRequest,
 			data.ID = types.StringValue(account["_id"].(string))
 			data.DisplayName = types.StringValue(account["display_name"].(string))
 			data.CloudRegions = utils.ConvertInterfaceToTypesList(account["cloud_regions"].([]interface{}))
-			data.TemplateURL = types.StringValue(account["template_url"].(string))
+			data.TemplateURL = keptToken(account["template_url"], data.TemplateURL)
 			data.ExternalID = types.StringValue(account["external_id"].(string))
-			data.StreamSecCollectionToken = types.StringValue(account["lightlytics_collection_token"].(string))
-			data.AccountAuthToken = types.StringValue(account["account_auth_token"].(string))
+			data.StreamSecCollectionToken = keptToken(account["lightlytics_collection_token"], data.StreamSecCollectionToken)
+			data.AccountAuthToken = keptToken(account["account_auth_token"], data.AccountAuthToken)
 			accountFound = true
 		}
 	}

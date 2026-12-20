@@ -169,6 +169,9 @@ func (r *AzureTenantAckResource) Create(ctx context.Context, req resource.Create
 		account := acc.(map[string]interface{})
 		if account["cloud_account_id"].(string) == data.CloudAccountID.ValueString() {
 			data.ID = types.StringValue(account["_id"].(string))
+			if !requireTokens(account, data.CloudAccountID.ValueString(), &resp.Diagnostics, "account_token") {
+				return
+			}
 			data.AccountToken = types.StringValue(account["account_token"].(string))
 			accountFound = true
 		}
@@ -277,7 +280,7 @@ func (r *AzureTenantAckResource) Read(ctx context.Context, req resource.ReadRequ
 			} else {
 				data.Subscriptions = types.ListValueMust(types.StringType, []attr.Value{})
 			}
-			data.AccountToken = types.StringValue(account["account_token"].(string))
+			data.AccountToken = keptToken(account["account_token"], data.AccountToken)
 			data.ID = types.StringValue(account["_id"].(string))
 
 			accountFound = true
