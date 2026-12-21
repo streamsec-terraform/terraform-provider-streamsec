@@ -4,6 +4,12 @@ ENHANCEMENTS:
 
 * resource/streamsec_aws_volume_scanner_ack: new optional `scan_data_stores` reports whether the install gave the scanner its data store permissions, and new optional `data_store_types` reports which store types they cover.
 
+## 1.16.1
+
+BUG FIXES:
+
+* Credentials that can't read ingest tokens (not a full-access API token or a workspace admin) no longer crash the provider. Resources that need a token stop with an error that says so (an account just created is kept as tainted, so the next apply with such credentials re-creates it), a refresh keeps the token already in state, and the `streamsec_azure_tenant` and `streamsec_gcp_project` data sources return a null `account_token`.
+
 ## 1.16.0
 
 FEATURES:

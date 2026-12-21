@@ -137,7 +137,7 @@ func (d *AzureTenantDataSource) Read(ctx context.Context, req datasource.ReadReq
 			}
 			data.ID = types.StringValue(account["_id"].(string))
 			data.DisplayName = types.StringValue(account["display_name"].(string))
-			data.AccountToken = types.StringValue(account["account_token"].(string))
+			data.AccountToken = accountString(account["account_token"])
 			accountFound = true
 		}
 	}
