@@ -137,6 +137,9 @@ func (r *AWSAccountAckResource) Create(ctx context.Context, req resource.CreateR
 		if account["cloud_account_id"].(string) == data.CloudAccountID.ValueString() {
 			data.ID = types.StringValue(account["_id"].(string))
 			accountFound = true
+			if !requireTokens(account, data.CloudAccountID.ValueString(), &resp.Diagnostics, "account_auth_token") {
+				return
+			}
 			account_auth_token = account["account_auth_token"].(string)
 		}
 	}
@@ -291,6 +294,9 @@ func (r *AWSAccountAckResource) Update(ctx context.Context, req resource.UpdateR
 		if account["cloud_account_id"].(string) == data.CloudAccountID.ValueString() {
 			data.ID = types.StringValue(account["_id"].(string))
 			accountFound = true
+			if !requireTokens(account, data.CloudAccountID.ValueString(), &resp.Diagnostics, "account_auth_token") {
+				return
+			}
 			account_auth_token = account["account_auth_token"].(string)
 		}
 	}
