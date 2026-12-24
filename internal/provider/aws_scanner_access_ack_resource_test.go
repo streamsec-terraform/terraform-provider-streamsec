@@ -2,8 +2,10 @@ package provider
 
 import (
 	"net/http"
+	"reflect"
 	"testing"
 
+	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 )
 
@@ -13,7 +15,21 @@ func accessAckModel() AWSScannerAccessAckResourceModel {
 	return AWSScannerAccessAckResourceModel{
 		HubAccountID:        types.StringValue("hub-1"),
 		SpokeCloudAccountID: types.StringValue("444455556666"),
+		DataStoreTypes:      types.SetNull(types.StringType),
 	}
+}
+
+func accessAckDataModel(scan bool, storeTypes ...string) AWSScannerAccessAckResourceModel {
+	model := accessAckModel()
+	model.ScanDataStores = types.BoolValue(scan)
+	if storeTypes != nil {
+		values := make([]attr.Value, len(storeTypes))
+		for i, t := range storeTypes {
+			values[i] = types.StringValue(t)
+		}
+		model.DataStoreTypes = types.SetValueMust(types.StringType, values)
+	}
+	return model
 }
 
 func TestScannerAccessAckCreateAcknowledgesDeployed(t *testing.T) {
@@ -29,9 +45,101 @@ func TestScannerAccessAckCreateAcknowledgesDeployed(t *testing.T) {
 	}})
 	var got AWSScannerAccessAckResourceModel
 	getState(t, state, &got)
-	if got != accessAckModel() {
+	if !reflect.DeepEqual(got, accessAckModel()) {
 		t.Errorf("state = %+v", got)
 	}
+}
+
+func TestScannerAccessAckSendsTheDataRoleAndTypesSorted(t *testing.T) {
+	api, c := newFakeAPI(t, map[string]fakeResponse{"PUT " + accessAckPath: {200, `{}`}})
+	r := NewAWSScannerAccessAckResource()
+	s := configured(t, r, c)
+	model := accessAckDataModel(true, "s3", "rds")
+
+	state, diags := doCreate(t, r, s, model)
+	requireNoDiags(t, diags)
+
+	api.expectCalls(apiCall{Method: http.MethodPut, URI: accessAckPath, Body: map[string]interface{}{
+		"spoke_cloud_account_id": "444455556666", "status": "deployed", "scan_data_stores": true, "data_store_types": []string{"rds", "s3"},
+	}})
+	var got AWSScannerAccessAckResourceModel
+	getState(t, state, &got)
+	if !reflect.DeepEqual(got, model) {
+		t.Errorf("state = %+v", got)
+	}
+}
+
+// Stream Security grants only the types an ack lists, so unset must send all three.
+func TestScannerAccessAckDataRoleWithoutTypesSendsAllThree(t *testing.T) {
+	api, c := newFakeAPI(t, map[string]fakeResponse{"PUT " + accessAckPath: {200, `{}`}})
+	r := NewAWSScannerAccessAckResource()
+	s := configured(t, r, c)
+
+	_, diags := doCreate(t, r, s, accessAckDataModel(true))
+	requireNoDiags(t, diags)
+
+	api.expectCalls(apiCall{Method: http.MethodPut, URI: accessAckPath, Body: map[string]interface{}{
+		"spoke_cloud_account_id": "444455556666", "status": "deployed", "scan_data_stores": true,
+		"data_store_types": []string{"dynamodb", "rds", "s3"},
+	}})
+}
+
+func TestScannerAccessAckDataRoleOffSendsNoTypes(t *testing.T) {
+	api, c := newFakeAPI(t, map[string]fakeResponse{"PUT " + accessAckPath: {200, `{}`}})
+	r := NewAWSScannerAccessAckResource()
+	s := configured(t, r, c)
+
+	_, diags := doCreate(t, r, s, accessAckDataModel(false))
+	requireNoDiags(t, diags)
+
+	api.expectCalls(apiCall{Method: http.MethodPut, URI: accessAckPath, Body: map[string]interface{}{
+		"spoke_cloud_account_id": "444455556666", "status": "deployed", "scan_data_stores": false,
+	}})
+}
+
+func TestScannerAccessAckUpdateAcknowledgesTheDataRole(t *testing.T) {
+	api, c := newFakeAPI(t, map[string]fakeResponse{"PUT " + accessAckPath: {200, `{}`}})
+	r := NewAWSScannerAccessAckResource()
+	s := configured(t, r, c)
+	plan := accessAckDataModel(true, "dynamodb")
+
+	state, diags := doUpdate(t, r, s, accessAckModel(), plan)
+	requireNoDiags(t, diags)
+
+	api.expectCalls(apiCall{Method: http.MethodPut, URI: accessAckPath, Body: map[string]interface{}{
+		"spoke_cloud_account_id": "444455556666", "status": "deployed", "scan_data_stores": true, "data_store_types": []string{"dynamodb"},
+	}})
+	var got AWSScannerAccessAckResourceModel
+	getState(t, state, &got)
+	if !reflect.DeepEqual(got, plan) {
+		t.Errorf("state = %+v", got)
+	}
+}
+
+// A deployed ack without the data role clears Stream Security's recorded grant.
+func TestScannerAccessAckUpdateRemovingTheDataRoleSendsTodaysBody(t *testing.T) {
+	api, c := newFakeAPI(t, map[string]fakeResponse{"PUT " + accessAckPath: {200, `{}`}})
+	r := NewAWSScannerAccessAckResource()
+	s := configured(t, r, c)
+
+	_, diags := doUpdate(t, r, s, accessAckDataModel(true, "s3"), accessAckModel())
+	requireNoDiags(t, diags)
+
+	api.expectCalls(apiCall{Method: http.MethodPut, URI: accessAckPath, Body: map[string]interface{}{
+		"spoke_cloud_account_id": "444455556666", "status": "deployed",
+	}})
+}
+
+func TestScannerAccessAckDeleteSendsTheDataRoleFromState(t *testing.T) {
+	api, c := newFakeAPI(t, map[string]fakeResponse{"PUT " + accessAckPath: {200, `{}`}})
+	r := NewAWSScannerAccessAckResource()
+	s := configured(t, r, c)
+
+	requireNoDiags(t, doDelete(t, r, s, accessAckDataModel(true, "s3", "dynamodb")))
+
+	api.expectCalls(apiCall{Method: http.MethodPut, URI: accessAckPath, Body: map[string]interface{}{
+		"spoke_cloud_account_id": "444455556666", "status": "uninstalled", "scan_data_stores": true, "data_store_types": []string{"dynamodb", "s3"},
+	}})
 }
 
 func TestScannerAccessAckDeleteAcknowledgesUninstalled(t *testing.T) {
@@ -57,7 +165,7 @@ func TestScannerAccessAckReadKeepsStateWithoutCalls(t *testing.T) {
 	api.expectCalls()
 	var got AWSScannerAccessAckResourceModel
 	getState(t, state, &got)
-	if got != accessAckModel() {
+	if !reflect.DeepEqual(got, accessAckModel()) {
 		t.Errorf("state = %+v", got)
 	}
 }
