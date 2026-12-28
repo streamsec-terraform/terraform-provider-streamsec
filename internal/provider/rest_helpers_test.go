@@ -47,6 +47,29 @@ type fakeAPI struct {
 	routes map[string]fakeResponse
 	mu     sync.Mutex
 	calls  []apiCall
+	queued map[string][]fakeResponse
+}
+
+func (a *fakeAPI) queue(route string, responses ...fakeResponse) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.queued == nil {
+		a.queued = map[string][]fakeResponse{}
+	}
+	a.queued[route] = responses
+}
+
+func (a *fakeAPI) answer(route string) (fakeResponse, bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if responses := a.queued[route]; len(responses) > 0 {
+		if len(responses) > 1 {
+			a.queued[route] = responses[1:]
+		}
+		return responses[0], true
+	}
+	response, ok := a.routes[route]
+	return response, ok
 }
 
 func newFakeAPI(t *testing.T, routes map[string]fakeResponse) (*fakeAPI, *client.Client) {
@@ -77,7 +100,7 @@ func (a *fakeAPI) serve(w http.ResponseWriter, r *http.Request) {
 	a.calls = append(a.calls, call)
 	a.mu.Unlock()
 
-	route, ok := a.routes[r.Method+" "+r.RequestURI]
+	route, ok := a.answer(r.Method + " " + r.RequestURI)
 	if !ok {
 		a.t.Errorf("unexpected call %s %s", r.Method, r.RequestURI)
 		route = fakeResponse{http.StatusTeapot, `{"detail":"unexpected call"}`}
