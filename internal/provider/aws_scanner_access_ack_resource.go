@@ -5,10 +5,14 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"sort"
 
 	"terraform-provider-streamsec/internal/client"
 
+	"github.com/hashicorp/terraform-plugin-framework-validators/setvalidator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
+	"github.com/hashicorp/terraform-plugin-framework/diag"
+	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
@@ -34,11 +38,16 @@ type AWSScannerAccessAckResource struct {
 type AWSScannerAccessAckResourceModel struct {
 	HubAccountID        types.String `tfsdk:"hub_account_id"`
 	SpokeCloudAccountID types.String `tfsdk:"spoke_cloud_account_id"`
+	ScanDataStores      types.Bool   `tfsdk:"scan_data_stores"`
+	DataStoreTypes      types.Set    `tfsdk:"data_store_types"`
 }
 
 type scannerAccessAckRequest struct {
 	SpokeCloudAccountID string `json:"spoke_cloud_account_id"`
 	Status              string `json:"status"`
+	ScanDataStores      *bool  `json:"scan_data_stores,omitempty"`
+	// Omitted when unset and scan_data_stores isn't true.
+	DataStoreTypes []string `json:"data_store_types,omitempty"`
 }
 
 func scannerAccessAckHints(hubAccountID string) statusHints {
@@ -86,7 +95,7 @@ func (r *AWSScannerAccessAckResource) Metadata(ctx context.Context, req resource
 func (r *AWSScannerAccessAckResource) Schema(ctx context.Context, req resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
 		MarkdownDescription: "Acknowledges that an AWS account (a spoke) has the `StreamScannerSpokeRole` a hub's scanner assumes to scan it, " +
-			"as the CloudFormation scanner access stack does. Destroying it reports the role uninstalled. " +
+			"as the CloudFormation scanner access stack does, and with `scan_data_stores`, its data role. Destroying it reports the role uninstalled. " +
 			"Used by the `volume-scanner-access` module of `terraform-streamsec-aws-account`.",
 
 		Attributes: map[string]schema.Attribute{
@@ -110,6 +119,23 @@ func (r *AWSScannerAccessAckResource) Schema(ctx context.Context, req resource.S
 				},
 				Validators: []validator.String{
 					stringvalidator.RegexMatches(regexp.MustCompile(`^\d{12}$`), "must be a 12-digit AWS account id"),
+				},
+			},
+			"scan_data_stores": schema.BoolAttribute{
+				MarkdownDescription: "Whether the spoke also has the data role (`StreamScannerSpokeDataRole`), which lets the hub's scanner sample its " +
+					"S3 buckets, DynamoDB tables and RDS databases for sensitive data. Unset is the same as false. Stream Security records it only " +
+					"where the feature is available. Changing it acknowledges again in place.",
+				Optional: true,
+			},
+			"data_store_types": schema.SetAttribute{
+				MarkdownDescription: "With `scan_data_stores`, which it requires: the store types the data role covers, of `s3`, `dynamodb` and `rds`. " +
+					"Unset is all three. Changing it acknowledges again in place.",
+				ElementType: types.StringType,
+				Optional:    true,
+				Validators: []validator.Set{
+					setvalidator.AlsoRequires(path.MatchRoot("scan_data_stores")),
+					setvalidator.SizeAtLeast(1),
+					setvalidator.ValueStringsAre(stringvalidator.OneOf("s3", "dynamodb", "rds")),
 				},
 			},
 		},
@@ -137,7 +163,7 @@ func (r *AWSScannerAccessAckResource) Create(ctx context.Context, req resource.C
 func (r *AWSScannerAccessAckResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
 }
 
-// Update is never planned (every attribute replaces the resource); it acknowledges again.
+// Update acknowledges again, as a change to the data role does.
 func (r *AWSScannerAccessAckResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
 	var data AWSScannerAccessAckResourceModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &data)...)
@@ -164,7 +190,20 @@ func (r *AWSScannerAccessAckResource) Delete(ctx context.Context, req resource.D
 }
 
 func (r *AWSScannerAccessAckResource) acknowledge(ctx context.Context, data AWSScannerAccessAckResourceModel, status string) error {
+	var diags diag.Diagnostics
+	storeTypes := setToStrings(ctx, data.DataStoreTypes, &diags)
+	if diags.HasError() {
+		return fmt.Errorf("reading data_store_types: %s", diags.Errors()[0].Detail())
+	}
+	// Stream Security records a data role's grant only for the types listed.
+	if storeTypes == nil && data.ScanDataStores.ValueBool() {
+		storeTypes = []string{"s3", "dynamodb", "rds"}
+	}
+	sort.Strings(storeTypes)
 	return r.client.DoRESTRequest(ctx, http.MethodPut,
 		client.AccountsPath(data.HubAccountID.ValueString(), "scanner-access-terraform-acknowledge"),
-		scannerAccessAckRequest{SpokeCloudAccountID: data.SpokeCloudAccountID.ValueString(), Status: status}, nil)
+		scannerAccessAckRequest{
+			SpokeCloudAccountID: data.SpokeCloudAccountID.ValueString(), Status: status,
+			ScanDataStores: data.ScanDataStores.ValueBoolPointer(), DataStoreTypes: storeTypes,
+		}, nil)
 }

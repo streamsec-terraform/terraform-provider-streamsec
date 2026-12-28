@@ -2,8 +2,10 @@ package provider
 
 import (
 	"net/http"
+	"reflect"
 	"testing"
 
+	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 )
 
@@ -11,9 +13,10 @@ const volumeAckPath = "/api/accounts/accounts/acc-1/scanner-terraform-acknowledg
 
 func volumeAckModel(moduleVersion string) AWSVolumeScannerAckResourceModel {
 	return AWSVolumeScannerAckResourceModel{
-		AccountID:     types.StringValue("acc-1"),
-		Region:        types.StringValue("us-east-1"),
-		ModuleVersion: types.StringValue(moduleVersion),
+		AccountID:      types.StringValue("acc-1"),
+		Region:         types.StringValue("us-east-1"),
+		ModuleVersion:  types.StringValue(moduleVersion),
+		DataStoreTypes: types.SetNull(types.StringType),
 	}
 }
 
@@ -30,7 +33,7 @@ func TestVolumeScannerAckCreateAcknowledgesDeployed(t *testing.T) {
 	}})
 	var got AWSVolumeScannerAckResourceModel
 	getState(t, state, &got)
-	if got != volumeAckModel("1.16.0") {
+	if !reflect.DeepEqual(got, volumeAckModel("1.16.0")) {
 		t.Errorf("state = %+v", got)
 	}
 }
@@ -40,17 +43,78 @@ func TestVolumeScannerAckUpdateAcknowledgesTheNewVersion(t *testing.T) {
 	r := NewAWSVolumeScannerAckResource()
 	s := configured(t, r, c)
 
-	state, diags := doUpdate(t, r, s, volumeAckModel("1.16.0"), volumeAckModel("1.17.0"))
+	next := volumeAckModel("1.17.0")
+	next.ScanDataStores = types.BoolValue(true)
+	state, diags := doUpdate(t, r, s, volumeAckModel("1.16.0"), next)
 	requireNoDiags(t, diags)
 
 	api.expectCalls(apiCall{Method: http.MethodPut, URI: volumeAckPath, Body: map[string]interface{}{
-		"region": "us-east-1", "status": "deployed", "module_version": "1.17.0",
+		"region": "us-east-1", "status": "deployed", "module_version": "1.17.0", "scan_data_stores": true,
 	}})
 	var got AWSVolumeScannerAckResourceModel
 	getState(t, state, &got)
-	if got.ModuleVersion.ValueString() != "1.17.0" {
+	if !reflect.DeepEqual(got, next) {
 		t.Errorf("state = %+v", got)
 	}
+}
+
+func TestVolumeScannerAckSendsTheDataStoreSettingWhenSet(t *testing.T) {
+	for _, on := range []bool{true, false} {
+		api, c := newFakeAPI(t, map[string]fakeResponse{"PUT " + volumeAckPath: {200, `{}`}})
+		r := NewAWSVolumeScannerAckResource()
+		s := configured(t, r, c)
+		model := volumeAckModel("1.16.0")
+		model.ScanDataStores = types.BoolValue(on)
+
+		state, diags := doCreate(t, r, s, model)
+		requireNoDiags(t, diags)
+
+		api.expectCalls(apiCall{Method: http.MethodPut, URI: volumeAckPath, Body: map[string]interface{}{
+			"region": "us-east-1", "status": "deployed", "module_version": "1.16.0", "scan_data_stores": on,
+		}})
+		var got AWSVolumeScannerAckResourceModel
+		getState(t, state, &got)
+		if !reflect.DeepEqual(got, model) {
+			t.Errorf("state = %+v", got)
+		}
+	}
+}
+
+func TestVolumeScannerAckSendsTheStoreTypesSorted(t *testing.T) {
+	api, c := newFakeAPI(t, map[string]fakeResponse{"PUT " + volumeAckPath: {200, `{}`}})
+	r := NewAWSVolumeScannerAckResource()
+	s := configured(t, r, c)
+	model := volumeAckModel("1.17.0")
+	model.ScanDataStores = types.BoolValue(true)
+	model.DataStoreTypes = types.SetValueMust(types.StringType, []attr.Value{types.StringValue("s3"), types.StringValue("rds")})
+
+	state, diags := doCreate(t, r, s, model)
+	requireNoDiags(t, diags)
+
+	api.expectCalls(apiCall{Method: http.MethodPut, URI: volumeAckPath, Body: map[string]interface{}{
+		"region": "us-east-1", "status": "deployed", "module_version": "1.17.0", "scan_data_stores": true,
+		"data_store_types": []string{"rds", "s3"},
+	}})
+	var got AWSVolumeScannerAckResourceModel
+	getState(t, state, &got)
+	if !got.DataStoreTypes.Equal(model.DataStoreTypes) {
+		t.Errorf("state data_store_types = %s", got.DataStoreTypes)
+	}
+}
+
+func TestVolumeScannerAckUpdateLeavesOutAnUnsetDataStoreSetting(t *testing.T) {
+	api, c := newFakeAPI(t, map[string]fakeResponse{"PUT " + volumeAckPath: {200, `{}`}})
+	r := NewAWSVolumeScannerAckResource()
+	s := configured(t, r, c)
+	prior := volumeAckModel("1.16.0")
+	prior.ScanDataStores = types.BoolValue(true)
+
+	_, diags := doUpdate(t, r, s, prior, volumeAckModel("1.16.0"))
+	requireNoDiags(t, diags)
+
+	api.expectCalls(apiCall{Method: http.MethodPut, URI: volumeAckPath, Body: map[string]interface{}{
+		"region": "us-east-1", "status": "deployed", "module_version": "1.16.0",
+	}})
 }
 
 func TestVolumeScannerAckDeleteAcknowledgesUninstalled(t *testing.T) {
@@ -65,6 +129,40 @@ func TestVolumeScannerAckDeleteAcknowledgesUninstalled(t *testing.T) {
 	}})
 }
 
+func TestVolumeScannerAckDeleteSendsTheStoreTypesFromState(t *testing.T) {
+	api, c := newFakeAPI(t, map[string]fakeResponse{"PUT " + volumeAckPath: {200, `{}`}})
+	r := NewAWSVolumeScannerAckResource()
+	s := configured(t, r, c)
+	model := volumeAckModel("1.17.0")
+	model.ScanDataStores = types.BoolValue(true)
+	model.DataStoreTypes = types.SetValueMust(types.StringType, []attr.Value{types.StringValue("s3"), types.StringValue("dynamodb")})
+
+	requireNoDiags(t, doDelete(t, r, s, model))
+
+	api.expectCalls(apiCall{Method: http.MethodPut, URI: volumeAckPath, Body: map[string]interface{}{
+		"region": "us-east-1", "status": "uninstalled", "module_version": "1.17.0", "scan_data_stores": true,
+		"data_store_types": []string{"dynamodb", "s3"},
+	}})
+}
+
+func TestVolumeScannerAckUpdateLeavesOutRemovedStoreTypes(t *testing.T) {
+	api, c := newFakeAPI(t, map[string]fakeResponse{"PUT " + volumeAckPath: {200, `{}`}})
+	r := NewAWSVolumeScannerAckResource()
+	s := configured(t, r, c)
+	prior := volumeAckModel("1.17.0")
+	prior.ScanDataStores = types.BoolValue(true)
+	prior.DataStoreTypes = types.SetValueMust(types.StringType, []attr.Value{types.StringValue("rds")})
+	next := volumeAckModel("1.17.0")
+	next.ScanDataStores = types.BoolValue(true)
+
+	_, diags := doUpdate(t, r, s, prior, next)
+	requireNoDiags(t, diags)
+
+	api.expectCalls(apiCall{Method: http.MethodPut, URI: volumeAckPath, Body: map[string]interface{}{
+		"region": "us-east-1", "status": "deployed", "module_version": "1.17.0", "scan_data_stores": true,
+	}})
+}
+
 func TestVolumeScannerAckReadKeepsStateWithoutCalls(t *testing.T) {
 	api, c := newFakeAPI(t, nil)
 	r := NewAWSVolumeScannerAckResource()
@@ -76,7 +174,7 @@ func TestVolumeScannerAckReadKeepsStateWithoutCalls(t *testing.T) {
 	api.expectCalls()
 	var got AWSVolumeScannerAckResourceModel
 	getState(t, state, &got)
-	if got != volumeAckModel("1.16.0") {
+	if !reflect.DeepEqual(got, volumeAckModel("1.16.0")) {
 		t.Errorf("state = %+v", got)
 	}
 }
