@@ -38,5 +38,5 @@ resource "streamsec_aws_volume_scanner_ack" "us_east_1" {
 
 ### Optional
 
-- `data_store_types` (Set of String) With `scan_data_stores`, which it requires: the store types the install's data permissions cover, of `s3`, `dynamodb` and `rds`. Unset is all three.
+- `data_store_types` (Set of String) With `scan_data_stores`, which it requires: the store types the install's data permissions cover, such as `s3`, `dynamodb`, `rds` and `kinesis`. Stream Security checks them and refuses a type it doesn't support. Unset is `s3`, `dynamodb` and `rds`.
 - `scan_data_stores` (Boolean) Whether the install gave the scanner its data store permissions, to sample S3 buckets, DynamoDB tables and RDS databases for sensitive data. Unset is the same as false. Stream Security records it only where the feature is available.

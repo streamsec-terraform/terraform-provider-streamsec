@@ -128,14 +128,15 @@ func (r *AWSScannerAccessAckResource) Schema(ctx context.Context, req resource.S
 				Optional: true,
 			},
 			"data_store_types": schema.SetAttribute{
-				MarkdownDescription: "With `scan_data_stores`, which it requires: the store types the data role covers, of `s3`, `dynamodb` and `rds`. " +
-					"Unset is all three. Changing it acknowledges again in place.",
+				MarkdownDescription: "With `scan_data_stores`, which it requires: the store types the data role covers, such as `s3`, `dynamodb`, `rds` and " +
+					"`kinesis`. Stream Security checks them and refuses a type it doesn't support. Unset is `s3`, `dynamodb` and `rds`. " +
+					"Changing it acknowledges again in place.",
 				ElementType: types.StringType,
 				Optional:    true,
 				Validators: []validator.Set{
 					setvalidator.AlsoRequires(path.MatchRoot("scan_data_stores")),
 					setvalidator.SizeAtLeast(1),
-					setvalidator.ValueStringsAre(stringvalidator.OneOf("s3", "dynamodb", "rds")),
+					setvalidator.ValueStringsAre(stringvalidator.RegexMatches(storeTypeName, "A store type is lower-case letters, digits and underscores.")),
 				},
 			},
 		},

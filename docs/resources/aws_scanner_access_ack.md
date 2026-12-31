@@ -38,5 +38,5 @@ resource "streamsec_aws_scanner_access_ack" "dev" {
 
 ### Optional
 
-- `data_store_types` (Set of String) With `scan_data_stores`, which it requires: the store types the data role covers, of `s3`, `dynamodb` and `rds`. Unset is all three. Changing it acknowledges again in place.
+- `data_store_types` (Set of String) With `scan_data_stores`, which it requires: the store types the data role covers, such as `s3`, `dynamodb`, `rds` and `kinesis`. Stream Security checks them and refuses a type it doesn't support. Unset is `s3`, `dynamodb` and `rds`. Changing it acknowledges again in place.
 - `scan_data_stores` (Boolean) Whether the spoke also has the data role (`StreamScannerSpokeDataRole`), which lets the hub's scanner sample its S3 buckets, DynamoDB tables and RDS databases for sensitive data. Unset is the same as false. Stream Security records it only where the feature is available. Changing it acknowledges again in place.

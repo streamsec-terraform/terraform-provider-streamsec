@@ -1,3 +1,9 @@
+## 1.18.0 (Unreleased)
+
+ENHANCEMENTS:
+
+* resource/streamsec_aws_volume_scanner_ack, resource/streamsec_aws_scanner_access_ack: `data_store_types` takes any store type name (for example `kinesis`); Stream Security checks the types, so a newly supported one needs no provider release. A malformed name is still refused at plan.
+
 ## 1.17.0
 
 ENHANCEMENTS:
