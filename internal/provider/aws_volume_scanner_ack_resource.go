@@ -128,7 +128,7 @@ func (r *AWSVolumeScannerAckResource) Schema(ctx context.Context, req resource.S
 				Validators: []validator.Set{
 					setvalidator.AlsoRequires(path.MatchRoot("scan_data_stores")),
 					setvalidator.SizeAtLeast(1),
-					setvalidator.ValueStringsAre(stringvalidator.RegexMatches(storeTypeName, "A store type is lower-case letters, digits and underscores.")),
+					setvalidator.ValueStringsAre(stringvalidator.RegexMatches(storeTypeName, "must be lower-case letters, digits and underscores, starting with a letter (up to 32 characters)")),
 				},
 			},
 		},
