@@ -234,7 +234,8 @@ func TestScannerHubConfigValidation(t *testing.T) {
 			map[string]tftypes.Value{"hub_account_id": str("hub-1"), "spoke_cloud_account_id": str("4444"), "scan_data_stores": nullBool, "data_store_types": nullStrSet}, "spoke_cloud_account_id"},
 		{"spoke ok", "streamsec_aws_scanner_access_ack", accessAckData(nullBool, nullStrSet), ""},
 		{"access ack store types", "streamsec_aws_scanner_access_ack", accessAckData(tftypes.NewValue(tftypes.Bool, true), strSet("s3", "rds")), ""},
-		{"access ack store type unknown", "streamsec_aws_scanner_access_ack", accessAckData(tftypes.NewValue(tftypes.Bool, true), strSet("s3", "ebs")), "data_store_types"},
+		{"access ack store type Stream checks", "streamsec_aws_scanner_access_ack", accessAckData(tftypes.NewValue(tftypes.Bool, true), strSet("s3", "kinesis")), ""},
+		{"access ack store type badly formed", "streamsec_aws_scanner_access_ack", accessAckData(tftypes.NewValue(tftypes.Bool, true), strSet("s3", "EBS!")), "data_store_types"},
 		{"access ack no store types", "streamsec_aws_scanner_access_ack", accessAckData(tftypes.NewValue(tftypes.Bool, true), strSet()), "data_store_types"},
 		{"access ack store types without scan_data_stores", "streamsec_aws_scanner_access_ack", accessAckData(nullBool, strSet("s3")), "data_store_types"},
 		{"region shape", "streamsec_aws_volume_scanner_ack",
@@ -258,7 +259,8 @@ func TestScannerHubConfigValidation(t *testing.T) {
 		{"module_version with an empty suffix", "streamsec_aws_volume_scanner_ack",
 			map[string]tftypes.Value{"account_id": str("acc-1"), "region": str("us-east-1"), "module_version": str("1.16.0-"), "scan_data_stores": nullBool, "data_store_types": nullStrSet}, "module_version"},
 		{"volume ack store types", "streamsec_aws_volume_scanner_ack", volumeAckTypes(strSet("s3", "rds")), ""},
-		{"volume ack store type unknown", "streamsec_aws_volume_scanner_ack", volumeAckTypes(strSet("s3", "ebs")), "data_store_types"},
+		{"volume ack store type Stream checks", "streamsec_aws_volume_scanner_ack", volumeAckTypes(strSet("s3", "kinesis")), ""},
+		{"volume ack store type badly formed", "streamsec_aws_volume_scanner_ack", volumeAckTypes(strSet("s3", "EBS!")), "data_store_types"},
 		{"volume ack no store types", "streamsec_aws_volume_scanner_ack", volumeAckTypes(strSet()), "data_store_types"},
 		{"volume ack store types without scan_data_stores", "streamsec_aws_volume_scanner_ack", func() map[string]tftypes.Value {
 			attrs := volumeAckTypes(strSet("s3"))

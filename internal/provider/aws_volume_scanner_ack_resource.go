@@ -31,6 +31,9 @@ var awsRegionPattern = regexp.MustCompile(`^[a-z]{2,4}(-[a-z]{1,16}){1,3}-[0-9]{
 // leading v, matched whole, up to 64 characters.
 var moduleVersionPattern = regexp.MustCompile(`^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$`)
 
+// A store type's shape; Stream checks the type itself, so a new one needs no provider release.
+var storeTypeName = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
+
 func NewAWSVolumeScannerAckResource() resource.Resource {
 	return &AWSVolumeScannerAckResource{}
 }
@@ -118,14 +121,14 @@ func (r *AWSVolumeScannerAckResource) Schema(ctx context.Context, req resource.S
 				Optional: true,
 			},
 			"data_store_types": schema.SetAttribute{
-				MarkdownDescription: "With `scan_data_stores`, which it requires: the store types the install's data permissions cover, of `s3`, `dynamodb` and `rds`. " +
-					"Unset is all three.",
+				MarkdownDescription: "With `scan_data_stores`, which it requires: the store types the install's data permissions cover, such as `s3`, `dynamodb`, " +
+					"`rds` and `kinesis`. Stream Security checks them and refuses a type it doesn't support. Unset is `s3`, `dynamodb` and `rds`.",
 				ElementType: types.StringType,
 				Optional:    true,
 				Validators: []validator.Set{
 					setvalidator.AlsoRequires(path.MatchRoot("scan_data_stores")),
 					setvalidator.SizeAtLeast(1),
-					setvalidator.ValueStringsAre(stringvalidator.OneOf("s3", "dynamodb", "rds")),
+					setvalidator.ValueStringsAre(stringvalidator.RegexMatches(storeTypeName, "must be lower-case letters, digits and underscores, starting with a letter (up to 32 characters)")),
 				},
 			},
 		},
